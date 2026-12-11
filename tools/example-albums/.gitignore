@@ -1,0 +1,8 @@
+.token.json
+manifest.json
+__pycache__/
+songs/
+manifest-onedrive.json*
+# The covers: seeded, so the same sixty every time —
+# regenerate with `mkdir -p covers && swift gen.swift covers`
+covers/

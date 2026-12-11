@@ -8,26 +8,36 @@ Picker opened through the OAuth URL with trigger_onepick=true; drive.file is
 the only scope it allows) against a test OAuth client in a separate Cloud
 project, then asks the Drive API what the app can actually reach.
 
-    probe.py CLIENT.json pick
-        Opens Google's consent + Picker in the browser. Pick an album folder
-        (and, for the second test, the files inside it). Saves the grant, then
-        runs `check` on whatever was picked.
+    probe.py [CLIENT.json] pick
+        Opens Google's consent + Picker in the browser. Pick an album folder,
+        or the files inside it. Saves the grant, reports what was granted and
+        what the app can see, then asks for Drive links to try opening.
 
-    probe.py CLIENT.json check FOLDER_ID [FILE_ID=label ...]
+    probe.py [CLIENT.json] try
+        With the saved grant, straight to the links: paste a Drive link (or a
+        file ID) to see whether this app can open it — e.g. a track a
+        collaborator added after the pick.
+
+    probe.py [CLIENT.json] check FOLDER_ID [FILE_ID=label ...]
         With the saved grant: lists the folder as the app sees it, and tries to
-        open each FILE_ID (files inside the folder, or a file a collaborator
-        added after the pick). Labels are for the printout only; an app that
-        can't see a file can't learn its name either.
+        open each FILE_ID. Labels are for the printout only; an app that can't
+        see a file can't learn its name either.
 
-CLIENT.json is the "Desktop app" OAuth client's download. Standard library
-only. The grant is kept in .token.json beside this script (gitignored).
+CLIENT.json is the "Desktop app" OAuth client's download; left out, it's
+client.json beside this script. Standard library only. The grant is kept in
+.token.json beside this script; both are gitignored.
+
+Results so far (2026-11-13): picking the Nameless album folder let the app open
+the folder and nothing in it — 0 of 12 items listed, and all 12 a 404 by ID.
 """
-import base64, hashlib, http.server, json, os, secrets, sys, threading
+import base64, hashlib, http.server, json, os, re, secrets, sys
 import urllib.error, urllib.parse, urllib.request, webbrowser
 
 SCOPE = "https://www.googleapis.com/auth/drive.file"
 API = "https://www.googleapis.com/drive/v3"
-TOKEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".token.json")
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOKEN_FILE = os.path.join(HERE, ".token.json")
+FOLDER = "application/vnd.google-apps.folder"
 
 
 def client(path):
@@ -79,8 +89,7 @@ def pick(c):
     })
     print("Opening Google's consent screen and Picker in the browser…\n")
     webbrowser.open(url)
-    t = threading.Thread(target=server.handle_request)
-    t.start(); t.join()
+    server.handle_request()
     if "code" not in got:
         sys.exit(f"No grant: {got.get('error', ['cancelled'])[0]}")
     token = post("https://oauth2.googleapis.com/token", {
@@ -90,6 +99,10 @@ def pick(c):
     })
     json.dump(token, open(TOKEN_FILE, "w"))
     os.chmod(TOKEN_FILE, 0o600)
+    print("Google granted this app:")
+    for s in token.get("scope", "").split():
+        print(f"   {s}")
+    print()
     picked = [i for i in got.get("picked_file_ids", [""])[0].split(",") if i]
     return token["access_token"], picked
 
@@ -98,51 +111,103 @@ def saved_token(c):
     if not os.path.exists(TOKEN_FILE):
         sys.exit("No saved grant. Run `pick` first.")
     t = json.load(open(TOKEN_FILE))
-    return post("https://oauth2.googleapis.com/token", {
-        "client_id": c["client_id"], "client_secret": c.get("client_secret", ""),
-        "refresh_token": t["refresh_token"], "grant_type": "refresh_token",
-    })["access_token"]
+    try:
+        return post("https://oauth2.googleapis.com/token", {
+            "client_id": c["client_id"], "client_secret": c.get("client_secret", ""),
+            "refresh_token": t["refresh_token"], "grant_type": "refresh_token",
+        })["access_token"]
+    except urllib.error.HTTPError:
+        # A project in Testing status gets refresh tokens that die after 7 days.
+        sys.exit("The saved grant has expired or was revoked. Run `pick` again.")
+
+
+def listing(token, folder, name):
+    """What the app gets back when it asks for the folder's contents."""
+    status, page = drive(token, "files", q=f"'{folder}' in parents and trashed = false",
+                         fields="files(id,name)", pageSize="1000")
+    names = [x["name"] for x in page.get("files", [])] if status == 200 else []
+    print(f"Inside “{name}”, this app can see {len(names)} file{'' if len(names) == 1 else 's'}.")
+    for n in names:
+        print(f"   · {n}")
 
 
 def check(token, folder, probes):
     status, f = drive(token, f"files/{folder}", fields="id,name,mimeType")
     if status != 200:
         print(f"Folder {folder}: {status} {f}")
-    else:
-        print(f"Folder “{f['name']}”: the app can open it (picked).")
-    status, page = drive(token, "files", q=f"'{folder}' in parents and trashed = false",
-                         fields="files(id,name)", pageSize="1000")
-    names = [x["name"] for x in page.get("files", [])] if status == 200 else []
-    print(f"\nFiles in it that the app can see under drive.file: {len(names)}")
-    for n in names:
-        print(f"   · {n}")
+        return
+    print(f"Folder “{f['name']}”: this app can open it.\n")
+    listing(token, folder, f["name"])
     if probes:
         print("\nOpening files that are in the folder:")
     for p in probes:
         fid, _, label = p.partition("=")
         status, r = drive(token, f"files/{fid}", fields="id,name")
-        shown = f"“{r['name']}”" if status == 200 else f"{status} {r}"
+        shown = f"opens “{r['name']}”" if status == 200 else f"{status} {r}"
         print(f"   {label or fid}: {shown}")
 
 
+def file_id(text):
+    """The ID out of a Drive link ("Copy link", the address bar), or a bare ID."""
+    m = re.search(r"/(?:d|folders)/([\w-]{10,})", text) or re.search(r"[?&]id=([\w-]{10,})", text)
+    if m:
+        return m.group(1)
+    text = text.strip()
+    return text if re.fullmatch(r"[\w-]{10,}", text) else None
+
+
+def try_links(token):
+    print("Paste a Google Drive link to any file to see if this app can open it.")
+    print("Press Return on an empty line to finish.\n")
+    while True:
+        try:
+            line = input("link> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if not line:
+            return
+        fid = file_id(line)
+        if not fid:
+            print("   That isn't a Drive link.\n")
+            continue
+        status, r = drive(token, f"files/{fid}", fields="id,name")
+        if status == 200:
+            print(f"   ✓ This app can open it: “{r['name']}”\n")
+        else:
+            print(f"   ✗ {status} {r}")
+            print("     This app can't open it.\n")
+
+
 def main():
-    if len(sys.argv) < 3 or sys.argv[2] not in ("pick", "check"):
+    args = sys.argv[1:]
+    path = os.path.join(HERE, "client.json")
+    if args and args[0] not in ("pick", "try", "check"):
+        path, args = args[0], args[1:]
+    if not args or args[0] not in ("pick", "try", "check") or (args[0] == "check" and len(args) < 2):
         sys.exit(__doc__)
-    c = client(sys.argv[1])
-    if sys.argv[2] == "pick":
+    c = client(path)
+    if args[0] == "pick":
         token, picked = pick(c)
-        print(f"Picked {len(picked)} item(s).\n")
+        print(f"You picked {len(picked)} item{'' if len(picked) == 1 else 's'}:")
+        found = []
         for fid in picked:
             status, f = drive(token, f"files/{fid}", fields="id,name,mimeType")
-            if status == 200 and f["mimeType"] == "application/vnd.google-apps.folder":
-                check(token, fid, [])
+            if status != 200:
+                print(f"   {fid}: {status} {f}")
+                continue
+            print(f"   {'folder' if f['mimeType'] == FOLDER else 'file'} “{f['name']}”")
+            found.append(f)
+        for f in found:
+            if f["mimeType"] == FOLDER:
                 print()
-            elif status == 200:
-                print(f"   picked file “{f['name']}”")
+                listing(token, f["id"], f["name"])
+        print()
+        try_links(token)
+    elif args[0] == "try":
+        try_links(saved_token(c))
     else:
-        if len(sys.argv) < 4:
-            sys.exit(__doc__)
-        check(saved_token(c), sys.argv[3], sys.argv[4:])
+        check(saved_token(c), args[1], args[2:])
 
 
 if __name__ == "__main__":
