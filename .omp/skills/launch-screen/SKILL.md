@@ -168,6 +168,32 @@ ripples is a slab on black, and the beat this screen ends on is the app's name
 alone. And no `GlassRim` on it: that hairline is for floating surfaces the kit
 draws itself out of a material, and real glass brings its own specular edge.
 
+## Handing over to the sign-in screen
+
+A launch that lands on the library pushes (field fades, black beat, both
+screens slide left). One that lands on **sign-in hands over in place**
+(2026-11-12, at the user's ask — the push carried the splash's mark off one
+side as the sign-in's came in the other): the field and plaque fade quickly
+(`signInFade`, 0.3 s) around a mark that never moves, the splash steps out
+from over a sign-in screen whose mark is the same picture, and the house and
+buttons slide in from the screen's edges (`SignInView`'s `Arrival`, driven by
+`\.signInWithheld` from `AccountContainerView`). Three things make "the same
+picture" true, and each is load-bearing:
+
+- **Same place, same size.** `SignInView` hangs the house and buttons off its
+  mark as overlays, with the mark alone centred on the whole screen at
+  `LoadingSplashView.markSize` — where the splash draws its own. The overlays'
+  `alignmentGuide`s must be the *outermost* modifier: inside `Arrival`'s
+  `visualEffect` they were dropped, and the house landed on the mark.
+- **Same clock.** `AdditWordmark.start` is static, so every mark pulses from
+  one epoch; per-view, the swap jumped the pulse.
+- **Same light.** The splash's `lift` (0.30) is let down to the sign-in's 0 in
+  the same fade (`settlesMark`; `AdditWordmark` is `Animatable` over `lift`).
+
+Checked on the simulator by measuring the mark's lit box per video frame
+through the hand-off, not by eye: it holds to the pixel. To land a launch on
+sign-in while signed in, set `replaysSignIn` in the app's defaults.
+
 Compare them with `tools/ripplepreview`, which `#include`s both shipping shaders
 and draws the real launch screen at the phone's own size — `renderRipple` and
 `renderWordmark` exist as plain functions beside their `[[stitchable]]` entry

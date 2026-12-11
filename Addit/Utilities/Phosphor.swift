@@ -77,15 +77,35 @@ extension Font {
     static var uiCaption2: Font { appFamily.map { .custom($0, size: 11, relativeTo: .caption2) } ?? .caption2 }
 }
 
+extension UIFont {
+    /// The app family for UIKit, where a text view needs a `UIFont`: the same
+    /// family as `Font.ui*`, scaled with Dynamic Type relative to `style`.
+    /// Faces go by the family's PostScript names (`Inter-SemiBold`), falling
+    /// back to the system font of the same weight.
+    static func app(_ size: CGFloat, weight: UIFont.Weight = .regular, relativeTo style: UIFont.TextStyle) -> UIFont {
+        let face: String = switch weight {
+        case .medium: "Medium"
+        case .semibold: "SemiBold"
+        case .bold, .heavy, .black: "Bold"
+        default: "Regular"
+        }
+        let base = Font.appFamily
+            .flatMap { UIFont(name: "\($0.replacingOccurrences(of: " ", with: ""))-\(face)", size: size) }
+            ?? .systemFont(ofSize: size, weight: weight)
+        return UIFontMetrics(forTextStyle: style).scaledFont(for: base)
+    }
+}
+
 extension Font {
     /// True once the Departure Mono bitmap font is bundled (add the .otf to
     /// the app target + `UIAppFonts` in Info.plist); checked once.
     private static let departureMonoAvailable: Bool =
         UIFont(name: "DepartureMono-Regular", size: 12) != nil
 
-    /// Readout typography for the display layer: durations, track numbers,
-    /// counters, badges. Bitmap pixel font when bundled, monospaced SF
-    /// fallback until then. Titles and prose stay SF.
+    /// Readout typography for the display layer: counters, badges, the split
+    /// view's times. Not the album page's track numbers or album and disc
+    /// times, which are plain UI text since 2026-12-04. Bitmap pixel font when
+    /// bundled, monospaced SF fallback until then. Titles and prose stay SF.
     static func readout(_ size: CGFloat) -> Font {
         departureMonoAvailable
             ? .custom("DepartureMono-Regular", size: size)

@@ -130,7 +130,7 @@ private struct WelcomeIntroPopup: View {
         }
         .frame(width: 290)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        // Glass, not the plain hairline `PromptPopup` wears: this is a
+        // Glass, not the plain hairline the wheel prompt's card wears: this is a
         // floating surface we draw entirely ourselves, which is the kit's
         // condition for the edge-lit treatment.
         .overlay(GlassRim(cornerRadius: 16))

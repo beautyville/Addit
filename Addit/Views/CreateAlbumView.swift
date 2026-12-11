@@ -14,12 +14,20 @@ struct CreateAlbumView: View {
     }
 
     @State private var selectedSource: FolderSource = .personal
-    @State private var showNameAlert = false
+    @State private var showNamePrompt = false
     @State private var newFolderName = "New Album"
     @State private var isCreating = false
     @State private var errorMessage: String?
-    @State private var targetParentId: String?
-    @State private var targetShouldStar: Bool = false
+    /// Where the album goes, chosen before its name is asked for. The prompt
+    /// hands it to its save rather than having that read it back from state.
+    @State private var placement: Placement?
+
+    /// The folder a new album is created in, and whether to star it there
+    /// (it was picked from the Starred tab).
+    private struct Placement {
+        let parentId: String
+        let markStarred: Bool
+    }
 
     var body: some View {
         NavigationStack {
@@ -37,12 +45,7 @@ struct CreateAlbumView: View {
                     folderId: nil,
                     folderName: selectedSource.rawValue,
                     source: selectedSource,
-                    onSelectParent: { parentId, markStarred in
-                        targetParentId = parentId
-                        targetShouldStar = markStarred
-                        newFolderName = "New Album"
-                        showNameAlert = true
-                    }
+                    onSelectParent: askForName(parentId:markStarred:)
                 )
                 .id(selectedSource)
             }
@@ -52,12 +55,7 @@ struct CreateAlbumView: View {
                     folderId: folder.id,
                     folderName: folder.name,
                     source: selectedSource,
-                    onSelectParent: { parentId, markStarred in
-                        targetParentId = parentId
-                        targetShouldStar = markStarred
-                        newFolderName = "New Album"
-                        showNameAlert = true
-                    }
+                    onSelectParent: askForName(parentId:markStarred:)
                 )
             }
             .navigationTitle("Choose Location")
@@ -68,16 +66,24 @@ struct CreateAlbumView: View {
                 }
             }
         }
-        .alert("New Album", isPresented: $showNameAlert) {
-            TextField("Folder name", text: $newFolderName)
-            Button("Create") {
-                guard let parentId = targetParentId else { return }
-                let markStarred = targetShouldStar
-                Task { await createFolder(name: newFolderName, inParent: parentId, markStarred: markStarred) }
+        // Our own popup, not an `.alert` with a `TextField`: an alert's
+        // buttons fire for a finger that drags onto them, so selecting the
+        // name and sliding past the field's edge hit Cancel. See `PromptSheet`.
+        .prompt(
+            "New Album",
+            isPresented: $showNamePrompt,
+            presenting: placement,
+            placeholder: "Album name",
+            text: $newFolderName,
+            saveTitle: "Create"
+        ) { placement in
+            Task {
+                await createFolder(
+                    name: newFolderName,
+                    inParent: placement.parentId,
+                    markStarred: placement.markStarred
+                )
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Enter a name for the new folder")
         }
         .alert("Error", isPresented: .init(
             get: { errorMessage != nil },
@@ -96,6 +102,14 @@ struct CreateAlbumView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             }
         }
+    }
+
+    /// The location browser's + : the album goes in `parentId`, and its name
+    /// comes up in the prompt as "New Album", selected, ready to overtype.
+    private func askForName(parentId: String, markStarred: Bool) {
+        placement = Placement(parentId: parentId, markStarred: markStarred)
+        newFolderName = "New Album"
+        showNamePrompt = true
     }
 
     private func createFolder(name: String, inParent parentId: String, markStarred: Bool) async {

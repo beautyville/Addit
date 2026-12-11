@@ -125,7 +125,7 @@ struct TrackSplitView: View {
         }
         // Our own popup, not an `.alert` with a `TextField`: an alert's
         // buttons fire for a finger that drags onto them, so selecting the
-        // name and sliding past the field's edge hit Cancel. See `PromptPopup`.
+        // name and sliding past the field's edge hit Cancel. See `PromptSheet`.
         .prompt(
             "Rename Track",
             isPresented: renameAlertBinding,

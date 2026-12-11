@@ -40,3 +40,10 @@ __pycache__/
 
 # Icon preview contact sheets — regenerate with tools/iconpreview/preview.sh
 tools/iconpreview/*.png
+
+# The brand marks' look sheet and diff maps — regenerate with tools/glasslogo/check.sh
+tools/glasslogo/*.png
+# The playing-track orb's contact sheets — regenerate with tools/plasmaorb/preview.sh
+tools/plasmaorb/*.png
+# The playing-track globe's contact sheets — regenerate with tools/globeorb/preview.sh
+tools/globeorb/*.png

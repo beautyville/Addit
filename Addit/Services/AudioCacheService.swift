@@ -30,10 +30,17 @@ final class AudioCacheService {
     private let downloads = SharedTasks<URL, Void>()
 
     private var cacheDirectory: URL {
+        cacheDirectory(forAccount: activeAccountId)
+    }
+
+    /// `accountId`'s cache, whichever account is active. For work that crosses
+    /// libraries — a removed album's kept copy moving its tracks into another
+    /// account's — where `cacheDirectory` would answer for the wrong account.
+    func cacheDirectory(forAccount accountId: String?) -> URL {
         let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let base = caches.appendingPathComponent("AudioCache", isDirectory: true)
         let dir: URL
-        if let accountId = activeAccountId {
+        if let accountId {
             dir = base.appendingPathComponent(accountId, isDirectory: true)
         } else {
             dir = base
@@ -57,6 +64,37 @@ final class AudioCacheService {
     func cachedFileURL(for track: Track) -> URL? {
         let url = cacheFilePath(for: track)
         return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// `fileId`'s download, if it's on the phone: for an add that brings a
+    /// file through the phone (into another cloud, or a local album), so one
+    /// that's been played here goes straight up instead of coming down again.
+    ///
+    /// Looks in every account's cache — a file can be played from more than
+    /// one library, and IDs never collide across drives. Only the download
+    /// itself, `<fileId>.<ext>`: never a transcoded sibling (`removeTrack`) or
+    /// anything else named after it, since what goes up has to be the file
+    /// the drive holds. And only at `expectedSize`, the drive's own count when
+    /// it gave one, which a part-written copy, or one replaced on the drive
+    /// since it was played, doesn't match.
+    func cachedDownload(of fileId: String, expectedSize: Int64?) -> URL? {
+        let base = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("AudioCache", isDirectory: true)
+        let accounts = ((try? fileManager.contentsOfDirectory(
+            at: base, includingPropertiesForKeys: [.isDirectoryKey]
+        )) ?? []).filter {
+            (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }
+        let prefix = "\(fileId)."
+        for directory in [base] + accounts {
+            for url in cachedFiles(of: fileId, in: directory)
+            where !url.lastPathComponent.dropFirst(prefix.count).contains(".") {
+                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+                if let expectedSize, size != expectedSize { continue }
+                return url
+            }
+        }
+        return nil
     }
 
     func cacheTrack(_ track: Track) async throws -> URL {
@@ -115,15 +153,47 @@ final class AudioCacheService {
     /// to strip `.converted` and so correctly blamed a track that was gone.
     /// Matching on the id prefix catches every variant.
     func removeTrack(_ track: Track) {
-        let prefix = "\(track.googleFileId)."
-        let contents = (try? fileManager.contentsOfDirectory(
-            at: cacheDirectory,
-            includingPropertiesForKeys: nil
-        )) ?? []
-        for url in contents where url.lastPathComponent.hasPrefix(prefix) {
+        removeCachedFiles(of: track.googleFileId, inAccount: activeAccountId)
+    }
+
+    /// Every cached file of `fileId` in `accountId`'s cache — the download
+    /// and any transcoded sibling (see `removeTrack`).
+    func removeCachedFiles(of fileId: String, inAccount accountId: String?) {
+        for url in cachedFiles(of: fileId, in: cacheDirectory(forAccount: accountId)) {
             try? fileManager.removeItem(at: url)
         }
         NotificationCenter.default.post(name: .audioCacheDidChange, object: nil)
+    }
+
+    /// Hands what `oldFileId` has cached in `sourceAccountId`'s cache to
+    /// `newFileId` in `accountId`'s cache — the download and any transcoded
+    /// sibling, each keeping what follows the id (`.flac`, `.converted.m4a`),
+    /// so a kept copy plays straight off the phone instead of downloading what
+    /// was just uploaded. A move, not a copy: the old id names a file that's
+    /// gone, so anything left under it could never be reached again.
+    func moveCachedFiles(
+        of oldFileId: String, from sourceAccountId: String?,
+        to newFileId: String, inAccount accountId: String?
+    ) {
+        let destination = cacheDirectory(forAccount: accountId)
+        let oldPrefix = "\(oldFileId)."
+        for url in cachedFiles(of: oldFileId, in: cacheDirectory(forAccount: sourceAccountId)) {
+            let suffix = url.lastPathComponent.dropFirst(oldPrefix.count)
+            let target = destination.appendingPathComponent("\(newFileId).\(suffix)")
+            try? fileManager.removeItem(at: target)
+            if (try? fileManager.moveItem(at: url, to: target)) == nil {
+                try? fileManager.removeItem(at: url)
+            }
+        }
+    }
+
+    private func cachedFiles(of fileId: String, in directory: URL) -> [URL] {
+        let prefix = "\(fileId)."
+        let contents = (try? fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        )) ?? []
+        return contents.filter { $0.lastPathComponent.hasPrefix(prefix) }
     }
 
     func clearCache() throws {

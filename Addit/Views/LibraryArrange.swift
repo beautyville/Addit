@@ -244,8 +244,9 @@ final class LibraryArranger {
     /// "Sort by Color" is reading covers. Nothing may be picked up, opened or
     /// closed meanwhile — it's about to renumber everything on screen.
     var isSortingByColor = false
-    /// What the last colour sort overwrote, while it can still be put back.
-    var colorSortUndo: ColorSortUndo?
+    /// What the last sort (colour, artist or title) overwrote, while it can
+    /// still be put back.
+    var sortUndo: SortUndo?
 
     // MARK: Observed per frame — read by `LiftedItemLayer` and nothing else
 
@@ -322,7 +323,7 @@ final class LibraryArranger {
 
         // Moving something by hand ends the chance to undo a colour sort:
         // undoing it afterwards would quietly take this move back too.
-        colorSortUndo = nil
+        sortUndo = nil
 
         let card: LibraryItem = zone == .grid ? arrangement.items[index] : .album(panelAlbums[index])
         var contents: [Album] = []
@@ -821,11 +822,12 @@ private final class FrameTicker: NSObject {
     }
 }
 
-/// The order a colour sort replaced. One level deep, and only good until the
-/// arrangement changes some other way — a card lifted, an album removed,
+/// The order a sort replaced (colour, artist or title). One level deep, and
+/// only good until the arrangement changes some other way — a card lifted, an
+/// album removed,
 /// arranging ended — because restoring it after a hand-made move would undo
 /// that move as well, which isn't what "undo the sort" means.
-struct ColorSortUndo {
+struct SortUndo {
     /// The folder that was sorted, or nil for the library's top level. The
     /// button only offers the undo where the sort happened.
     let folderID: String?
@@ -1302,7 +1304,8 @@ struct FolderTile: View {
     /// covers (2026-10-28, at the user's ask; it was scaled to the minis, ~7pt).
     /// A tile too small for that — a list row's — keeps a gap scaled to it.
     /// The covers take whatever's left, unrounded; their corners stay the
-    /// covers' own 3¼pt either way.
+    /// covers' own either way — the grid's on a grid tile, a list row's on a
+    /// row's (`AlbumArtworkThumbnail.cornerRadius(forTile:)`).
     static func miniFrame(_ index: Int, size: CGFloat) -> CGRect {
         let gap = size >= 100 ? LibraryView.gridGutter : max(2, (size * 0.04).rounded())
         let mini = (size - gap * CGFloat(perSide - 1)) / CGFloat(perSide)
@@ -1327,7 +1330,7 @@ struct FolderTile: View {
                     AlbumArtworkThumbnail(
                         album: album,
                         size: frame.width,
-                        cornerRadius: AlbumArtworkThumbnail.defaultCornerRadius
+                        cornerRadius: AlbumArtworkThumbnail.cornerRadius(forTile: size)
                     )
                     .offset(x: frame.minX, y: frame.minY)
                     .opacity(hidden.contains(album.persistentModelID) ? 0 : 1)
@@ -1641,7 +1644,7 @@ private struct FolderZoomStage<Title: View, Panel: View>: View {
                 AlbumArtworkThumbnail(
                     album: album,
                     size: mini.width,
-                    cornerRadius: AlbumArtworkThumbnail.defaultCornerRadius
+                    cornerRadius: AlbumArtworkThumbnail.cornerRadius(forTile: tile.width)
                 )
                 // The tile's own covers have a hairline, so these do at either
                 // end and none on the way: off as they lift off the tile, back

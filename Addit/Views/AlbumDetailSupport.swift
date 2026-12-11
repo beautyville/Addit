@@ -3,6 +3,70 @@ import UIKit
 
 // Supporting views for AlbumDetailView, split out for file size.
 
+/// The playing track's name in an album's tracklist, lit the way a song is in
+/// the chat (`SongMentionRenderer`): two shades flowing through the letters as
+/// the phone tips, still when it's still (2026-12-04, the user's pick from ten
+/// studies). The globe beside it (`GlobeBeatOrb`) says something is playing; this says
+/// which, on the default accent too — white in dark mode, where an accent
+/// title was the same white as every other name.
+struct PlayingTrackName: View {
+    let name: String
+
+    @Environment(ThemeService.self) private var themeService
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var subscribed = false
+    @State private var isOnScreen = false
+    private let motion = MotionShine.shared
+
+    var body: some View {
+        let palette = SongChipPalette.forPlayingTrack(accent: themeService.accentColor, scheme: scheme)
+        Text(name)
+            .font(.uiBody.weight(.medium))
+            .foregroundStyle(palette.color(at: 0))
+            .customAttribute(SongMentionRun())
+            .textRenderer(SongMentionRenderer(tilt: tilt, palette: palette))
+            .animation(.easeOut(duration: 0.18), value: tilt)
+            .fadingTruncation()
+            .onAppear { isOnScreen = true; syncMotion(to: true) }
+            .onDisappear { isOnScreen = false; syncMotion(to: false) }
+            .onChange(of: isFrozen) { _, _ in syncMotion(to: isOnScreen) }
+    }
+
+    private var tilt: Double { isFrozen ? 0 : motion.gravityX }
+
+    /// Reduce Motion, or Low Power Mode — the chat's rule, and `GlassRim`'s:
+    /// the ink holds still, level.
+    private var isFrozen: Bool { reduceMotion || PowerState.shared.isLowPower }
+
+    /// `GlassRim`'s funnel: one subscription while on screen, never two, never
+    /// released twice.
+    private func syncMotion(to want: Bool) {
+        let want = want && !isFrozen
+        guard want != subscribed else { return }
+        subscribed = want
+        if want { motion.addConsumer() } else { motion.removeConsumer() }
+    }
+}
+
+extension SongChipPalette {
+    /// The playing track's ink, from the accent. In dark mode, the accent
+    /// running to a lighter shade of itself, with the bubbles' faint bloom —
+    /// except on white (the default), where there's nothing lighter to run to:
+    /// there it's the silver of the other side of the chat, white at the crest.
+    /// In light mode, the accent running a little lighter, no bloom.
+    static func forPlayingTrack(accent: Color, scheme: ColorScheme) -> SongChipPalette {
+        var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 1
+        UIColor(accent).getRed(&r, green: &g, blue: &b, alpha: &a)
+        let ink = SIMD3(Double(r), Double(g), Double(b))
+        if scheme == .dark {
+            if ink.min() > 0.92 { return .forBubble(isMe: false, scheme: .dark) }
+            return SongChipPalette(from: ink, to: ink + (1 - ink) * 0.6, glow: 0.25)
+        }
+        return SongChipPalette(from: ink, to: ink + (1 - ink) * 0.35, glow: 0)
+    }
+}
+
 struct TrackRow: View {
     let track: Track
     let number: Int
@@ -15,33 +79,57 @@ struct TrackRow: View {
     var onToggleHidden: (() -> Void)?
     var onSplit: (() -> Void)?
     var onShareLink: (() -> Void)?
-    @Environment(ThemeService.self) private var themeService
+    /// The playing-track globe's core colours, from the album's cover; `nil`
+    /// for the orb's own.
+    var orbColors: PlasmaOrbColors?
+
+    /// Plain text, styled as the file size under the name. Phosphor readouts
+    /// until 2026-12-04, when the user asked for the app's own font and grey
+    /// (and for an hour that day, the titles' size). Shrinks rather than
+    /// wraps when Dynamic Type outgrows the column.
+    private var numberText: some View {
+        Text("\(number)")
+            .font(.uiCaption)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+    }
 
     var body: some View {
         HStack(spacing: 12) {
             // Ranged left, not centered. Centering meant the column had no
             // fixed left edge — a single digit sat ~9pt right of the row's
             // own, and a double digit somewhere between — so nothing above
-            // could line up with "the track numbers". Leading-aligning both
-            // the readout and the meter gives the column one edge, which is
-            // the edge the album title is ranged off. The 24pt width is
-            // unchanged, so no track name moves.
+            // could line up with "the track numbers". Leading-aligning the
+            // numbers gives the column one edge, which is the edge the album
+            // title is ranged off. The 24pt width is unchanged, so no track
+            // name moves.
             if isCurrentTrack {
-                PixelEQGrid(isPlaying: isPlaying)
+                // The globe stands in for the number, centred on where the
+                // number's text is (2026-12-04, at the user's ask, for the
+                // fluid orb before it): the number is laid out unseen, so the
+                // column and the row keep their measure, and the globe is an
+                // overlay on it, which centres on the text itself — over a
+                // "1" or a "23", not the column. Twice the number's height,
+                // it reaches past the column; nothing on it takes a touch.
+                numberText
+                    .hidden()
+                    .overlay { GlobeBeatOrb(isPlaying: isPlaying, colors: orbColors) }
                     .frame(width: 24, alignment: .leading)
             } else {
-                // Display layer (Phosphor): track numbers are readouts.
-                Text("\(number)")
-                    .font(.readout(11))
-                    .foregroundStyle(track.isHidden ? Phosphor.ghost : Phosphor.dim)
+                numberText
+                    .foregroundStyle(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
                     .frame(width: 24, alignment: .leading)
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(track.displayName)
-                    .font(.uiBody.weight(.medium))
-                    .foregroundColor(isCurrentTrack ? themeService.accentColor : track.isHidden ? Color.secondary.opacity(0.5) : .primary)
-                    .fadingTruncation()
+                if isCurrentTrack {
+                    PlayingTrackName(name: track.displayName)
+                } else {
+                    Text(track.displayName)
+                        .font(.uiBody.weight(.medium))
+                        .foregroundColor(track.isHidden ? Color.secondary.opacity(0.5) : .primary)
+                        .fadingTruncation()
+                }
 
                 HStack(spacing: 4) {
                     if isCached {
@@ -178,11 +266,11 @@ struct DiscMarkerRow: View {
 
     @ViewBuilder
     private func durationText(_ value: String) -> some View {
-        // Display layer (Phosphor): durations are readouts.
+        // Styled as the disc label beside it (Phosphor readouts until
+        // 2026-12-04, at the user's ask).
         Text(value)
-            .font(.readout(10))
-            .foregroundStyle(Phosphor.dim)
-            .phosphorGlow(intensity: 0.4)
+            .font(.uiCaption)
+            .foregroundStyle(.secondary)
             // Matches the per-row alignment used by the album total:
             // push the text's right edge to line up with each TrackRow's
             // ellipsis glyph (which sits ~7pt inside its 32pt frame,

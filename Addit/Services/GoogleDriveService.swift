@@ -99,6 +99,14 @@ final class GoogleDriveService: CloudDriveService {
         return try JSONDecoder().decode(DriveItem.self, from: data)
     }
 
+    /// Drive answers "deleted" and "not shared with you" with the same 404 —
+    /// it won't confirm that a file it won't show you exists. 403 stays out:
+    /// Drive sends it for rate limits as well as for refusals.
+    func isGone(_ error: Error) -> Bool {
+        guard case DriveError.notFound = error else { return false }
+        return true
+    }
+
     func storageQuota() async throws -> StorageQuota {
         let token = try await getToken()
         var components = URLComponents(string: "\(baseURL)/about")!

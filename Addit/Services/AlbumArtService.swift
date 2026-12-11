@@ -46,10 +46,16 @@ final class AlbumArtService {
     private let thumbnailCache = NSCache<NSString, UIImage>()
 
     private var cacheDirectory: URL {
+        cacheDirectory(forAccount: activeAccountId)
+    }
+
+    /// `accountId`'s artwork cache, whichever account is active — for a
+    /// removed album's kept copy, whose cover moves between libraries.
+    private func cacheDirectory(forAccount accountId: String?) -> URL {
         let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let base = caches.appendingPathComponent("AlbumArt", isDirectory: true)
         let dir: URL
-        if let accountId = activeAccountId {
+        if let accountId {
             dir = base.appendingPathComponent(accountId, isDirectory: true)
         } else {
             dir = base
@@ -58,6 +64,29 @@ final class AlbumArtService {
             try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         return dir
+    }
+
+    /// Where `fileId`'s cover sits on disk at its original size, if it's been
+    /// downloaded. The bytes a removed album's kept copy takes its cover from:
+    /// the file on Drive is gone, and this is the only copy left.
+    func cachedImageFileURL(for fileId: String?) -> URL? {
+        guard let fileId else { return nil }
+        let url = localURL(for: fileId)
+        return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// `cacheImageData` into `accountId`'s cache rather than the active
+    /// account's: a kept copy's cover, already on the phone, filed under the
+    /// new cover's id so the copy never downloads what it just uploaded.
+    func storeImageData(_ data: Data, for fileId: String, inAccount accountId: String?) {
+        if let image = UIImage(data: data) {
+            memoryCache.setObject(image, forKey: fileId as NSString)
+        }
+        invalidateThumbnails(for: fileId)
+        try? data.write(
+            to: cacheDirectory(forAccount: accountId).appendingPathComponent("\(fileId).jpg"),
+            options: [.atomic]
+        )
     }
 
     /// Clear cache for a specific account
@@ -262,11 +291,19 @@ final class AlbumArtService {
     }
 
     func invalidateImage(for fileId: String?) {
+        invalidateImage(for: fileId, inAccount: activeAccountId)
+    }
+
+    /// `invalidateImage(for:)` for a cover cached in `accountId`'s directory,
+    /// which by the time a kept copy is done may not be the active one.
+    func invalidateImage(for fileId: String?, inAccount accountId: String?) {
         guard let fileId else { return }
         invalidateThumbnails(for: fileId)
 
         memoryCache.removeObject(forKey: fileId as NSString)
-        try? fileManager.removeItem(at: localURL(for: fileId))
+        try? fileManager.removeItem(
+            at: cacheDirectory(forAccount: accountId).appendingPathComponent("\(fileId).jpg")
+        )
     }
 
     func clearCache() {

@@ -138,6 +138,8 @@ struct AccountContainerView: View {
     /// screen. Read here and in `ContentView`; `UserDefaults` is the shared
     /// channel, so the key is the contract between them.
     @AppStorage(AppStorageKey.usesLocalOnly) private var usesLocalOnly = false
+    /// Read only to know where the launch is handing over to.
+    @AppStorage(AppStorageKey.replaysSignIn) private var replaysSignIn = false
 
     /// Set once the launch animation has run its full length. Deliberately
     /// `@State` on this view rather than anything derived from a clock: the
@@ -152,7 +154,8 @@ struct AccountContainerView: View {
 
     /// The splash's exit, which is a small sequence rather than a cross-fade:
     /// the field fades out to black, black holds for a beat, and then the two
-    /// screens slide sideways in tandem.
+    /// screens slide sideways in tandem. Into the sign-in screen it's
+    /// different — see `handsOverInPlace`.
     private enum LaunchPhase {
         /// Ripple field running under the wordmark.
         case field
@@ -162,6 +165,20 @@ struct AccountContainerView: View {
         case parting
         /// Splash gone from the hierarchy.
         case finished
+    }
+
+    /// The launch is landing on the sign-in screen, which carries the same
+    /// mark at the same size in the same place: so nothing slides. The field
+    /// fades to black quickly around the mark, the splash steps out from
+    /// over a sign-in screen whose mark is the same picture, and the house
+    /// and the buttons come in from the edges (2026-11-12, at the user's ask:
+    /// the push carried the splash's mark off one side as the sign-in's came
+    /// in the other, two of one logo on screen for a beat).
+    private var handsOverInPlace: Bool {
+        !authService.isRestoringSession
+            && !ContentView.opensLibrary(isSignedIn: authService.isSignedIn,
+                                         usesLocalOnly: usesLocalOnly,
+                                         replaysSignIn: replaysSignIn)
     }
 
     /// Whether the launch has anything left to wait for: the field has run its
@@ -179,7 +196,7 @@ struct AccountContainerView: View {
     /// is `Sendable` and can't reach main-actor state — a captured `CGFloat`
     /// is what crosses.
     private var contentPull: CGFloat {
-        launchPhase == .parting || launchPhase == .finished ? 0 : 1
+        handsOverInPlace || launchPhase == .parting || launchPhase == .finished ? 0 : 1
     }
 
     private var splashPull: CGFloat {
@@ -205,16 +222,24 @@ struct AccountContainerView: View {
                     .visualEffect { [pull = contentPull] content, proxy in
                         content.offset(x: proxy.size.width * pull)
                     }
+                    // Into the sign-in screen: its house and buttons wait
+                    // off-screen until the splash steps out.
+                    .environment(\.signInWithheld, launchPhase != .finished)
             }
 
             if launchPhase != .finished {
-                LoadingSplashView(isBlackedOut: launchPhase != .field)
+                LoadingSplashView(isBlackedOut: launchPhase != .field,
+                                  settlesMark: handsOverInPlace)
                     // And out to the left in tandem, the other half of the same
                     // push: both screens move together, no parallax, which is
                     // what `FlatSlideAnimator` does everywhere else in the app.
                     .visualEffect { [pull = splashPull] content, proxy in
                         content.offset(x: proxy.size.width * pull)
                     }
+                    // Only seen into the sign-in screen, where the splash
+                    // leaves in place: over black that's the same black, so
+                    // this is for light mode, where the screen under it isn't.
+                    .transition(.opacity.animation(.easeOut(duration: 0.15)))
             }
         }
         .task {
@@ -229,6 +254,25 @@ struct AccountContainerView: View {
         // session restore or the other way round.
         .task(id: canLeaveSplash) {
             guard canLeaveSplash, launchPhase == .field else { return }
+
+            if handsOverInPlace {
+                // The mark's light is let down to the sign-in screen's in the
+                // same fade (`LoadingSplashView.settlesMark`).
+                withAnimation(.easeInOut(duration: LoadingSplashView.signInFade)) {
+                    launchPhase = .blackout
+                }
+                try? await Task.sleep(for: .seconds(
+                    LoadingSplashView.signInFade + LoadingSplashView.blackoutHold
+                ))
+                // The splash steps out from over a mark that is the same
+                // picture, and in the same transaction the house and the
+                // buttons come in — on the push's curve, so it still reads as
+                // the app's own motion.
+                withAnimation(.timingCurve(0.33, 1, 0.68, 1, duration: LoadingSplashView.signInArrival)) {
+                    launchPhase = .finished
+                }
+                return
+            }
 
             withAnimation(.easeInOut(duration: LoadingSplashView.blackoutFade)) {
                 launchPhase = .blackout
@@ -258,6 +302,16 @@ struct AccountContainerView: View {
         .preferredColorScheme(themeService.effectiveColorScheme)
     }
 
+    /// Each cloud's in-use account, which is what makes a different screen
+    /// (`accountContent`): switching to another Google or OneDrive account
+    /// changes it, moving between the two clouds' libraries doesn't.
+    private var inUseAccounts: String {
+        let manager = authService.accountManager
+        return [manager.activeEmail(for: .google), manager.activeEmail(for: .microsoft)]
+            .map { $0 ?? "-" }
+            .joined(separator: "|")
+    }
+
     /// Whatever the session says should be on screen once the splash is done.
     @ViewBuilder
     private var accountContent: some View {
@@ -265,7 +319,16 @@ struct AccountContainerView: View {
             if let email = authService.userEmail {
                 ContentView()
                     .modelContainer(Self.sharedContainer)
-                    .id(email)
+                    // A fresh screen for a different account — but keyed on
+                    // each cloud's in-use account, not the active one. Moving
+                    // between the Google Drive and OneDrive libraries changes
+                    // which account is active and neither cloud's account, and
+                    // the library handles that live (`currentLibraryFilter`).
+                    // Keyed on the active email, every such move rebuilt the
+                    // whole screen, so it couldn't slide across as the user
+                    // asked (2026-11-19). The key dates from per-account
+                    // stores, long since one shared container.
+                    .id(inUseAccounts)
                     .onAppear {
                         let accountId = AccountManager.storageIdentifier(for: email)
                         cacheService.activeAccountId = accountId

@@ -27,5 +27,5 @@ extension CAFrameRateRange {
     /// ran got 60 without asking, and some count frames rather than time — a
     /// link left at its default now runs twice as often, and anything paced
     /// per tick, twice as fast.
-    static let sixtyHertz = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+    nonisolated static let sixtyHertz = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
 }

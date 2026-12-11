@@ -19,6 +19,18 @@ import UIKit
 /// over a stretch of the scroll rather than on a clock (`stepTravel`), so it
 /// follows the finger, at any speed.
 ///
+/// That's Recall. Unveil (`LibraryLabelEffect`, a Developer setting since
+/// 2026-11-17) is its mirror: scrolling down gives labels and scrolling up
+/// takes them, rows scrolled on from below arrive named (`pastRun`), and rows
+/// coming down from the top are bared under the bars by the same illusion
+/// (`settleAbove`). Its labels push the rows below them against the scroll,
+/// so the scroll view takes up each step too, and the rows over the step run
+/// ahead instead of the ones under it stalling (`state`). And its top two
+/// rows keep their names whatever the scroll does
+/// (`LibraryLabelState.alwaysNamed`): scrolling up is what takes Unveil's
+/// away, so once they'd gone from the top nothing could bring them back
+/// there. Every rule below holds for both.
+///
 /// Three rules keep that from ever showing a seam.
 ///
 /// **Nothing seen snaps.** A label changes a frame's worth at a time, never
@@ -35,7 +47,7 @@ import UIKit
 ///
 /// **Rows above the run come down named.** Revealing, each row above the run
 /// that the grid has laid out grows its label as the scroll goes, a step's
-/// worth (`growAbove`), with the scroll view moved by however much it grew in
+/// worth (`settleAbove`), with the scroll view moved by however much it grew in
 /// the same frame, so nothing below it moves on screen (checked frame by frame
 /// in a recording). A row coming on at the top edge is named before it's out
 /// from under the bars; one under them as the scroll turns fills in there.
@@ -78,7 +90,7 @@ struct LibraryLabelLine: Equatable {
     private static let laidOut: CGFloat = 2
 
     /// The least scroll the other way that counts as turning around. The
-    /// scroll view's report of a move `growAbove` made can come back a
+    /// scroll view's report of a move `settleAbove` made can come back a
     /// rounding off, and a rounding the other way taken for a turn would
     /// restart the run — over and over, each start moving the scroll again.
     private static let turnSlop: CGFloat = 0.5
@@ -87,7 +99,7 @@ struct LibraryLabelLine: Equatable {
 
     /// `state`, with the grid scrolled to `scrolled`, and how far the scroll
     /// view has to be moved to keep what's on screen still: what the rows
-    /// above the run grew by (`growAbove`), already counted in the state's
+    /// above the run grew by (`settleAbove`), already counted in the state's
     /// `scrolled`. `end` is as far as it scrolls, `visible` how far below
     /// where its top rests the screen ends, `top` how far above it the screen
     /// starts, and `rows` how many rows it has. With `canShift` false — no
@@ -114,7 +126,9 @@ struct LibraryLabelLine: Equatable {
         var shift: CGFloat = 0
         let end = max(end, 0)
         let down = min(max(scrolled, 0), end) - min(max(state.scrolled, 0), end)
-        let turning = (down > 0) != state.hiding
+        // Recall hides going down; Unveil, the mirror, hides going up.
+        let hidesNow = state.effect == .unveil ? down < 0 : down > 0
+        let turning = hidesNow != state.hiding
         if byHand, down != 0, turning, abs(down) <= Self.turnSlop {
             // Not a turn yet: measured from where it was until it is one, so
             // a slow one adds up rather than going unnoticed frame by frame.
@@ -126,13 +140,48 @@ struct LibraryLabelLine: Equatable {
             // Turning around starts a new run on what's on screen, from the
             // bottom, partway through the last one or not.
             if turning {
-                next = run(onScreenIn: next, hiding: down > 0, visible: visible, rows: rows)
+                next = run(onScreenIn: next, hiding: hidesNow, visible: visible, rows: rows)
             }
+            let found = next
             next.progress += abs(down)
-            if canShift, !next.hiding { shift = growAbove(&next, by: abs(down)) }
+            // Rows come down from the top only scrolling up, whichever way
+            // that takes labels — named under Recall, bare under Unveil.
+            if canShift, down < 0 { shift = settleAbove(&next, by: abs(down)) }
+            // Under Unveil every label the run moves pushes the rows below it
+            // against the scroll: opening one scrolling down, closing one
+            // scrolling up. Left alone, the rows under a step all but stopped
+            // under the finger halfway through it (0.12 of its pace, the ease
+            // at its steepest) and caught up after, row after row — "pretty
+            // fucked and choppy" (2026-11-17). So the scroll view takes up
+            // what the run's rows changed by, as it does for the rows above:
+            // the rows under the step keep the finger's pace, and the ones
+            // over it run ahead, the way the grid is going — Recall's lurch,
+            // on the other side of the step. Never past the top: nothing up
+            // there to run ahead, and short of it the rest goes against.
+            if canShift, next.effect == .unveil {
+                let floor = min(0, -next.scrolled)
+                let grown = max(AlbumCard.labelBlock * change(ofRunIn: found, to: next), floor)
+                next.scrolled += grown
+                settleExits(&next, before: state)
+                // A row of the run that went off the top took back this
+                // frame's step (`settleExits`), so the grid lays nothing out
+                // for it; neither does the scroll.
+                let kept = max(AlbumCard.labelBlock * change(ofRunIn: found, to: next), floor)
+                next.scrolled += kept - grown
+                return (next, shift + kept)
+            }
         }
         settleExits(&next, before: state)
         return (next, shift)
+    }
+
+    /// How much more label the rows of `run`'s run have in `now` than in it,
+    /// in labels — whether they're still in the run or went off the top.
+    private func change(ofRunIn run: LibraryLabelState, to now: LibraryLabelState) -> CGFloat {
+        guard bottomRow(run) >= run.firstRow else { return 0 }
+        return (run.firstRow...bottomRow(run)).reduce(0) {
+            $0 + progress(row: $1, now) - progress(row: $1, run)
+        }
     }
 
     /// `state` with every label from the top of the screen down in: a run over
@@ -157,12 +206,17 @@ struct LibraryLabelLine: Equatable {
         rows: Int
     ) -> LibraryLabelState {
         var run = state
-        let first = firstBelowBars(state, rows: rows)
+        // Never over the rows named for good: they're above every run.
+        let first = max(firstBelowBars(state, rows: rows), state.alwaysNamed)
         let bottom = state.scrolled + visible
         var last = first - 1
         while last + 1 < rows, rowTop(last + 1, state) + cover < bottom { last += 1 }
         var above = state.above.filter { $0.key < first }
-        for row in state.firstRow..<max(state.firstRow, first) where row <= bottomRow(state) {
+        // Past the last run too: under Unveil those rows came on named
+        // (`pastRun`), and left out here they lost it at the turn — a label
+        // gone at once, under the bars, and everything below jumping up by
+        // it, every time the scroll turned up after a long way down.
+        for row in state.firstRow..<max(state.firstRow, first) {
             let value = runProgress(row: row, state)
             if value > 0 { above[row] = value }
         }
@@ -201,29 +255,33 @@ struct LibraryLabelLine: Equatable {
         }
     }
 
-    /// Revealing: each row above the run that the grid has laid out, and
-    /// isn't named yet, grows its label by a step's worth of `scrolled` (a
-    /// whole label in `stepTravel`), and the scroll is moved by however much
-    /// it grew (returned, and in `scrolled` already), so every row below stays
-    /// where it is on screen; only the one growing moves, a little behind the
-    /// scroll, under the bars. Coming on at the top edge, a row is named well
-    /// before it's out from under them.
-    private func growAbove(_ state: inout LibraryLabelState, by scroll: CGFloat) -> CGFloat {
+    /// Scrolling up: each row above the run that the grid has laid out, and
+    /// isn't where the run is taking labels yet, moves its label a step's
+    /// worth of `scrolled` that way (a whole label in `stepTravel`), and the
+    /// scroll is moved by however much it changed (returned, and in
+    /// `scrolled` already), so every row below stays where it is on screen;
+    /// only the one changing moves, a little behind the scroll, under the
+    /// bars. Coming on at the top edge, a row is named (Recall, revealing) or
+    /// bare (Unveil, hiding) well before it's out from under them, short of
+    /// the rows named for good (`alwaysNamed`), which come down as they are.
+    private func settleAbove(_ state: inout LibraryLabelState, by scroll: CGFloat) -> CGFloat {
         let label = AlbumCard.labelBlock
+        let goal = target(state)
         let screenTop = state.scrolled - state.top
         var shift: CGFloat = 0
         var row = state.firstRow - 1
-        while row >= 0 {
+        while row >= state.alwaysNamed {
             let value = state.above[row] ?? 0
             let bottom = rowTop(row, state) + cover + label * value
             // Laid out before the scroll moves and after; rows above one off
             // the top are off it too.
             guard bottom > max(screenTop, state.scrolled - state.top) + Self.laidOut else { break }
-            if value < 1 {
-                let grown = min(1, value + scroll / stepTravel)
-                state.above[row] = grown
-                shift += label * (grown - value)
-                state.scrolled += label * (grown - value)
+            if value != goal {
+                let step = scroll / stepTravel
+                let moved = goal > value ? min(goal, value + step) : max(goal, value - step)
+                state.above[row] = moved
+                shift += label * (moved - value)
+                state.scrolled += label * (moved - value)
             }
             row -= 1
         }
@@ -238,7 +296,7 @@ struct LibraryLabelLine: Equatable {
         return runProgress(row: row, state)
     }
 
-    /// The run's last row. Rows past it are bare.
+    /// The run's last row. Rows past it are as `pastRun` says.
     func bottomRow(_ state: LibraryLabelState) -> Int {
         state.firstRow + state.startingLabels.count - 1
     }
@@ -246,6 +304,15 @@ struct LibraryLabelLine: Equatable {
     /// Where the run is taking its rows' labels: away, or back.
     func target(_ state: LibraryLabelState) -> CGFloat {
         state.hiding ? 0 : 1
+    }
+
+    /// The label of every row past the run — the rows below the screen, which
+    /// scrolling down brings on. Bare under Recall, where going down hides;
+    /// under Unveil, where the run is taking labels, so scrolling down they
+    /// come on named. They're off screen and not laid out when a turn flips
+    /// this, so nothing seen changes.
+    func pastRun(_ state: LibraryLabelState) -> CGFloat {
+        state.effect == .unveil ? target(state) : 0
     }
 
     /// The row taking its step, and how far through it — nil once the run is
@@ -268,7 +335,7 @@ struct LibraryLabelLine: Equatable {
     /// and as the run found it before.
     func runProgress(row: Int, _ state: LibraryLabelState) -> CGFloat {
         guard row >= state.firstRow else { return state.above[row] ?? 0 }
-        guard row <= bottomRow(state) else { return 0 }
+        guard row <= bottomRow(state) else { return pastRun(state) }
         let target = target(state)
         guard let step = activeStep(state), row <= step.row else { return target }
         let start = state.startingLabels[row - state.firstRow]
@@ -283,10 +350,11 @@ struct LibraryLabelLine: Equatable {
 
     /// The labels hanging above row `row`, in labels: those of the rows above
     /// the run, then the run's own — as the run found them, the one taking its
-    /// step, the done ones, and past the run none.
+    /// step, the done ones — and past the run `pastRun` each.
     private func labels(above row: Int, _ state: LibraryLabelState) -> CGFloat {
         let cut = min(row, state.firstRow)
         var labels = state.above.reduce(CGFloat(0)) { $1.key < cut ? $0 + $1.value : $0 }
+        labels += CGFloat(max(0, row - (bottomRow(state) + 1))) * pastRun(state)
         let from = state.firstRow
         let upTo = min(row, bottomRow(state) + 1)
         guard upTo > from else { return labels }
@@ -354,8 +422,63 @@ struct LibraryLabelState: Equatable {
     var progress: CGFloat = 0
     /// The rows above the run that have a label, and how much: what a row of
     /// a run had when it went off the top, or a row coming on from above was
-    /// given. The rest above the run are bare.
+    /// given, and the rows named for good (`alwaysNamed`), at 1. The rest
+    /// above the run are bare.
     var above: [Int: CGFloat] = [:]
+    /// Which way round the labels go. Carried by the state rather than the
+    /// line, so everything that reads one — the cards, and the arrange
+    /// geometry's copy — reads it the same way.
+    var effect: LibraryLabelEffect = .recall
+
+    /// The top rows that keep their names whatever the scroll does, and are
+    /// no run's: above every run from the start, in `above` at 1. Under
+    /// Unveil, the rows labelled at rest (2026-12-10, at the user's ask:
+    /// "always stay unveiled"). Scrolling up is what takes Unveil's names, so
+    /// the top rows came back to rest bare; for six days a timed fall named
+    /// them again once the scroll stopped there, and this replaced it. None
+    /// under Recall, where scrolling up brings them back.
+    var alwaysNamed: Int { effect == .unveil ? LibraryLabelLine.labelledAtRest : 0 }
+
+    /// At rest, the top rows named. Under Recall that's a reveal run, done.
+    /// Under Unveil it's a hide that hasn't started, just under the rows
+    /// named for good (`alwaysNamed`): an empty run, the rows past it bare
+    /// rather than coming on named, so the first scroll down is a turn and
+    /// starts a reveal over the screen below them.
+    init(effect: LibraryLabelEffect = .recall) {
+        self.effect = effect
+        hiding = effect == .unveil
+        if alwaysNamed > 0 {
+            firstRow = alwaysNamed
+            startingLabels = []
+            above = Dictionary(uniqueKeysWithValues: (0..<alwaysNamed).map { ($0, 1) })
+        }
+    }
+}
+
+/// Which way the library grid's labels go with the scroll. A Developer
+/// setting, for trying the two side by side (2026-11-17).
+enum LibraryLabelEffect: String, CaseIterable, Identifiable {
+    /// The original (2026-10-19): scrolling down puts labels away so the
+    /// covers run on bare; scrolling back up recalls them.
+    case recall
+    /// Its mirror: scrolling down unveils labels, scrolling up hides them.
+    case unveil
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .recall: "Recall"
+        case .unveil: "Unveil"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .recall: "Names hide as you scroll down and come back as you scroll up."
+        case .unveil: "Names appear as you scroll down and hide as you scroll up."
+        }
+    }
 }
 
 // MARK: - What the cards read
@@ -377,6 +500,7 @@ final class LibraryLabelReveal {
     private(set) var stepRow = -1
     private(set) var stepProgress: CGFloat = 0
     private(set) var target: CGFloat = 1
+    private(set) var pastRun: CGFloat = 0
     private(set) var firstRow = 0
     private(set) var startingLabels = Array(repeating: CGFloat(1), count: LibraryLabelLine.labelledAtRest)
     private(set) var above: [Int: CGFloat] = [:]
@@ -396,7 +520,7 @@ final class LibraryLabelReveal {
     /// read off the numbers above, and only the ones the row needs.
     func progress(ofRow row: Int) -> CGFloat {
         if row < firstRow { return above[row] ?? 0 }
-        if row > bottomRow { return 0 }
+        if row > bottomRow { return pastRun }
         if row > stepRow { return target }
         if row == stepRow { return stepProgress }
         return startingLabels[row - firstRow]
@@ -414,6 +538,15 @@ final class LibraryLabelReveal {
         return shift
     }
 
+    /// Back to rest, the labels going `effect`'s way. Only ever on a grid
+    /// that's at rest itself: the library rebuilds its grid when the effect
+    /// changes, so this lands on a fresh one.
+    func start(_ effect: LibraryLabelEffect) {
+        guard state.effect != effect else { return }
+        state = LibraryLabelState(effect: effect)
+        place()
+    }
+
     /// Every label from the top of the screen down in, as a long enough
     /// scroll up brings them.
     func showAll() {
@@ -427,6 +560,7 @@ final class LibraryLabelReveal {
         stepRow = step?.row ?? -1
         stepProgress = step.map { line.runProgress(row: $0.row, state) } ?? 0
         target = line.target(state)
+        pastRun = line.pastRun(state)
         firstRow = state.firstRow
         startingLabels = state.startingLabels
         above = state.above
@@ -484,6 +618,7 @@ extension View {
     /// (`LibraryGridGeometry.labels`).
     func revealsLibraryLabels(
         _ line: LibraryLabelLine,
+        effect: LibraryLabelEffect,
         rows: Int,
         inset: CGFloat,
         showingAllOn showAll: Int,
@@ -492,7 +627,7 @@ extension View {
         onScroll: @escaping (LibraryLabelState) -> Void
     ) -> some View {
         modifier(LibraryLabelRevealHost(
-            line: line, rows: rows, inset: inset, showAll: showAll,
+            line: line, effect: effect, rows: rows, inset: inset, showAll: showAll,
             scrollView: scrollView, offset: offset, onScroll: onScroll
         ))
     }
@@ -504,6 +639,7 @@ extension View {
 /// carry the last grid's scroll into the new one.
 private struct LibraryLabelRevealHost: ViewModifier {
     let line: LibraryLabelLine
+    let effect: LibraryLabelEffect
     let rows: Int
     let inset: CGFloat
     let showAll: Int
@@ -567,6 +703,10 @@ private struct LibraryLabelRevealHost: ViewModifier {
             }
             .onChange(of: rows, initial: true) {
                 reveal.rows = rows
+            }
+            .onChange(of: effect, initial: true) {
+                reveal.start(effect)
+                onScroll(reveal.state)
             }
             .onChange(of: line, initial: true) {
                 reveal.line = line

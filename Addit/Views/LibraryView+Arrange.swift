@@ -84,7 +84,7 @@ extension LibraryView {
 
     func endArranging() {
         guard arranger.isArranging, !arranger.isBusy else { return }
-        arranger.colorSortUndo = nil
+        arranger.sortUndo = nil
         withAnimation(.snappy(duration: 0.25)) { arranger.isArranging = false }
         pruneEmptyFolders()
         try? modelContext.save()
@@ -115,12 +115,16 @@ extension LibraryView {
         return "Folder \(number)"
     }
 
-    // MARK: - Sort by colour
+    // MARK: - Sorting
 
-    /// Lay out what's on screen as a rainbow (`ColorSort`): the open folder if
-    /// there is one, otherwise the library's loose albums — folders keep their
-    /// places at the top, since a folder has no one colour to sort by.
-    func sortByColor() {
+    /// Sort what's on screen: the open folder if there is one, otherwise the
+    /// library's loose albums. Folders keep their places at the top whatever
+    /// the key, since a folder has no one colour, artist or title to sort by.
+    ///
+    /// Colour lays out in two dimensions (`ColorSort`); the alphabetical keys
+    /// simply pour into the grid in reading order. All three go through the
+    /// same write and the same one-level undo.
+    func sort(by key: ArrangeSortKey) {
         guard arranger.isArranging, !arranger.isBusy else { return }
         let arrangement = libraryArrangement()
         let folderID = arranger.openFolderID
@@ -136,44 +140,62 @@ extension LibraryView {
             }
         }
         guard albums.count > 1 else { return }
-        let columns = folderID == nil ? arranger.grid.columns : arranger.panel.columns
 
-        arranger.isSortingByColor = true
-        Task {
-            let tones = await coverTones(for: albums)
-            let order = ColorSort.order(tones: tones, columns: columns, firstColumn: pinned.count)
-            let undo = ColorSortUndo(
-                folderID: folderID,
-                restore: orderRestorer(folderID: folderID, albums: albums, pinned: pinned, arrangement: arrangement)
-            )
-            withAnimation(.snappy(duration: 0.6)) {
-                if folderID != nil {
-                    for (position, index) in order.enumerated() {
-                        albums[index].libraryFolderOrder = position
-                    }
-                } else {
-                    for (position, folder) in pinned.enumerated() {
-                        folder.displayOrder = position
-                        // Foldered albums sit where their folder sits.
-                        for album in arrangement.contents[folder.folderID] ?? [] {
-                            album.displayOrder = position
-                        }
-                    }
-                    for (position, index) in order.enumerated() {
-                        albums[index].displayOrder = pinned.count + position
-                    }
-                }
+        switch key {
+        case .color:
+            let columns = folderID == nil ? arranger.grid.columns : arranger.panel.columns
+            arranger.isSortingByColor = true
+            Task {
+                let tones = await coverTones(for: albums)
+                let order = ColorSort.order(tones: tones, columns: columns, firstColumn: pinned.count)
+                applySort(order, albums: albums, pinned: pinned, folderID: folderID, arrangement: arrangement)
+                arranger.isSortingByColor = false
             }
-            try? modelContext.save()
-            arranger.colorSortUndo = undo
-            arranger.isSortingByColor = false
+        case .artist, .title:
+            let order = AlphabeticalSort.order(titles: albums.map(\.name), artists: albums.map(\.artistName), by: key)
+            applySort(order, albums: albums, pinned: pinned, folderID: folderID, arrangement: arrangement)
         }
     }
 
-    /// Put back the order the last colour sort replaced, with the same shuffle.
-    func undoColorSort() {
-        guard let undo = arranger.colorSortUndo, !arranger.isBusy else { return }
-        arranger.colorSortUndo = nil
+    /// Writes a sort's order — indices into `albums`, first to last — keeping
+    /// what it overwrites so the menu can put it back.
+    private func applySort(
+        _ order: [Int],
+        albums: [Album],
+        pinned: [LibraryFolder],
+        folderID: String?,
+        arrangement: LibraryArrangement
+    ) {
+        let undo = SortUndo(
+            folderID: folderID,
+            restore: orderRestorer(folderID: folderID, albums: albums, pinned: pinned, arrangement: arrangement)
+        )
+        withAnimation(.snappy(duration: 0.6)) {
+            if folderID != nil {
+                for (position, index) in order.enumerated() {
+                    albums[index].libraryFolderOrder = position
+                }
+            } else {
+                for (position, folder) in pinned.enumerated() {
+                    folder.displayOrder = position
+                    // Foldered albums sit where their folder sits.
+                    for album in arrangement.contents[folder.folderID] ?? [] {
+                        album.displayOrder = position
+                    }
+                }
+                for (position, index) in order.enumerated() {
+                    albums[index].displayOrder = pinned.count + position
+                }
+            }
+        }
+        try? modelContext.save()
+        arranger.sortUndo = undo
+    }
+
+    /// Put back the order the last sort replaced, exactly.
+    func undoSort() {
+        guard let undo = arranger.sortUndo, !arranger.isBusy else { return }
+        arranger.sortUndo = nil
         withAnimation(.snappy(duration: 0.6)) { undo.restore() }
         try? modelContext.save()
     }
@@ -201,7 +223,7 @@ extension LibraryView {
             guard arranger.openFolderID == nil, !arranger.isBusy,
                   let folder = folders.first(where: { $0.folderID == folderID }) else { return }
             let arrangement = libraryArrangement()
-            arranger.colorSortUndo = nil
+            arranger.sortUndo = nil
             withAnimation(.snappy(duration: 0.35)) {
                 var slot = 0
                 for item in arrangement.items {
@@ -440,7 +462,7 @@ extension LibraryView {
             libraryPath.append(.album(album))
         } label: {
             HStack(spacing: 12) {
-                AlbumArtworkThumbnail(album: album, size: 48)
+                AlbumArtworkThumbnail(album: album, size: 48, cornerRadius: AlbumArtworkThumbnail.rowCornerRadius)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(album.name)
                         .font(.uiBody.weight(.medium))

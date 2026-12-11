@@ -293,7 +293,7 @@ final class FlatSlideAnimator: NSObject, UIViewControllerAnimatedTransitioning {
     /// Leaves at full speed and spends its second half settling — CSS's
     /// ease-out-cubic, the shape the recording traced. UIKit's `.easeOut`
     /// starts gently, which at a longer duration would feel late.
-    private static let settle = UICubicTimingParameters(
+    static let settle = UICubicTimingParameters(
         controlPoint1: CGPoint(x: 0.33, y: 1),
         controlPoint2: CGPoint(x: 0.68, y: 1)
     )
@@ -366,5 +366,217 @@ final class FlatSlideAnimator: NSObject, UIViewControllerAnimatedTransitioning {
         }
         propertyAnimator = animator
         return animator
+    }
+}
+
+// MARK: - The same slide, in place
+
+/// The flat slide for a page that changes what it shows without navigating:
+/// the library switching between Google Drive, OneDrive and Local. What it
+/// shows is photographed as it stands, `change` runs, and the photograph and
+/// the new contents cross in tandem exactly as a push or pop does:
+/// `FlatSlideAnimator`'s duration and curve, full-width travel.
+///
+/// Only the contents move — the scroll view the albums are in (grid, list,
+/// canvas or empty state). The dock, the bar's blur and the background stay
+/// where they are, as the navigation bar does in a push (2026-11-19: the user
+/// asked for the search bar and buttons to hold still).
+///
+/// One live view and a still, not two live copies of the library: its grid
+/// holds state — arranging, its labels, the scroll offset box — that two of
+/// it at once would fight over, and the outgoing half only has to look like
+/// itself while it leaves.
+///
+/// Which scroll view is the new library's is told, not guessed: a marker
+/// inside the contents (`slideArrival`, keyed on the library) lands in the
+/// window during SwiftUI's update, and the scroll view around it is the one.
+/// Picking the page's biggest scroll view at that moment found the *old*
+/// one when the layout changed (Local's empty state to Google's grid): the
+/// new one wasn't laid out yet and measured nothing, and the old one, still
+/// there, was removed a moment later with the still in it. The still is
+/// re-homed next to the new scroll view for the same reason.
+///
+/// The motion can't start in that update: UIKit animation is off there, and
+/// an animator started in it jumps straight to its end (which made every
+/// switch a plain swap). The start is set there; the motion begins on the
+/// next turn of the run loop.
+///
+/// A change that rebuilds the stack (switching to another account of the
+/// same cloud, which keys a fresh `ContentView`) arrives on another page; it
+/// just appears, as it did before.
+@MainActor
+final class PageSlider {
+    private struct Departure {
+        let still: UIView
+        weak var page: UIView?
+        let forward: Bool
+        /// Where the still sits, in window coordinates.
+        let frame: CGRect
+    }
+
+    fileprivate weak var anchor: UIView?
+    private var departure: Departure?
+    private var inFlight: UIViewPropertyAnimator?
+
+    /// Runs `change`, sliding the contents across as a push does (`forward`:
+    /// the new contents enter from the right) or as a pop does. With nothing
+    /// on screen to photograph, it just runs `change`.
+    func slide(forward: Bool, _ change: () -> Void) {
+        // A second switch mid-slide lands the first where it was going, then
+        // starts its own from there.
+        if let inFlight {
+            inFlight.stopAnimation(false)
+            inFlight.finishAnimation(at: .end)
+        }
+        departure?.still.removeFromSuperview()
+        departure = nil
+        guard let page = pageView(), page.window != nil,
+              let contents = Self.contents(of: page), let host = contents.superview,
+              let still = contents.snapshotView(afterScreenUpdates: false) else {
+            change()
+            return
+        }
+        still.frame = contents.frame
+        host.insertSubview(still, aboveSubview: contents)
+        departure = Departure(still: still, page: page, forward: forward,
+                              frame: contents.convert(contents.bounds, to: nil))
+        change()
+        // If the change never arrives on this page, the still mustn't be left
+        // over it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self, let departure = self.departure, departure.still === still else { return }
+            still.removeFromSuperview()
+            self.departure = nil
+        }
+    }
+
+    /// A marker inside the contents has landed in a window. If a still is
+    /// waiting, the scroll view around the marker is the new library's: the
+    /// still goes beside it, both are set at their start, and the motion
+    /// starts on the next turn of the run loop.
+    fileprivate func arrive(at marker: UIView) {
+        guard let departure else { return }
+        var view: UIView? = marker.superview
+        while let current = view, !(current is UIScrollView) { view = current.superview }
+        guard let mover = view, let host = mover.superview,
+              let page = departure.page, mover.isDescendant(of: page) else { return }
+        self.departure = nil
+
+        let still = departure.still
+        still.frame = host.convert(departure.frame, from: nil)
+        host.insertSubview(still, aboveSubview: mover)
+        let width = departure.frame.width
+        let forward = departure.forward
+        mover.transform = CGAffineTransform(translationX: forward ? width : -width, y: 0)
+        mover.isUserInteractionEnabled = false
+        DispatchQueue.main.async { [weak self] in
+            let animator = UIViewPropertyAnimator(duration: FlatSlideAnimator.duration,
+                                                  timingParameters: FlatSlideAnimator.settle)
+            animator.addAnimations {
+                mover.transform = .identity
+                still.transform = CGAffineTransform(translationX: forward ? -width : width, y: 0)
+            }
+            animator.addCompletion { [weak self] _ in
+                mover.transform = .identity
+                mover.isUserInteractionEnabled = true
+                still.removeFromSuperview()
+                if self?.inFlight === animator { self?.inFlight = nil }
+            }
+            self?.inFlight = animator
+            animator.startAnimation()
+        }
+    }
+
+    /// The page's contents as they stand: its biggest scroll view, if it
+    /// covers at least half the page. Not searched inside, so a scroller
+    /// within a scroller never wins. Only for the departing side, which has
+    /// been laid out.
+    private static func contents(of page: UIView) -> UIScrollView? {
+        var best: UIScrollView?
+        var bestArea: CGFloat = 0
+        func walk(_ view: UIView) {
+            for sub in view.subviews where !sub.isHidden {
+                if let scroll = sub as? UIScrollView {
+                    let frame = scroll.convert(scroll.bounds, to: page)
+                    let area = frame.width * frame.height
+                    if area > bestArea { best = scroll; bestArea = area }
+                } else {
+                    walk(sub)
+                }
+            }
+        }
+        walk(page)
+        return bestArea >= page.bounds.width * page.bounds.height / 2 ? best : nil
+    }
+
+    /// The view of the navigation controller's top page, when the anchor is
+    /// in it.
+    private func pageView() -> UIView? {
+        guard let anchor else { return nil }
+        var responder: UIResponder? = anchor
+        while let next = responder?.next {
+            if let controller = next as? UIViewController,
+               let navigation = controller.navigationController,
+               let top = navigation.topViewController, top.isViewLoaded,
+               anchor.isDescendant(of: top.view) {
+                return top.view
+            }
+            responder = next
+        }
+        return nil
+    }
+}
+
+extension View {
+    /// Lets `slider` find the page this view is on. Attach inside the
+    /// navigation stack's page, like `flatSlideNavigation()`.
+    func pageSlider(_ slider: PageSlider) -> some View {
+        background(PageSliderAnchor(slider: slider, marksArrival: false).frame(width: 0, height: 0))
+    }
+
+    /// Marks this view as inside the contents that `slider` moves. Attach
+    /// inside the scroll view, keyed on what `slide` changes: a new key is a
+    /// new marker, and a marker landing in the window is how the slider
+    /// knows the change has arrived, and in which scroll view.
+    func slideArrival<Key: Hashable>(_ slider: PageSlider, key: Key) -> some View {
+        background(PageSliderAnchor(slider: slider, marksArrival: true).id(key).frame(width: 0, height: 0))
+    }
+}
+
+private struct PageSliderAnchor: UIViewRepresentable {
+    let slider: PageSlider
+    let marksArrival: Bool
+
+    func makeUIView(context: Context) -> PageSliderAnchorView {
+        let view = PageSliderAnchorView()
+        view.slider = slider
+        view.marksArrival = marksArrival
+        return view
+    }
+
+    func updateUIView(_ view: PageSliderAnchorView, context: Context) {
+        view.slider = slider
+    }
+}
+
+final class PageSliderAnchorView: UIView {
+    weak var slider: PageSlider?
+    var marksArrival = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, let slider else { return }
+        if marksArrival {
+            slider.arrive(at: self)
+        } else {
+            slider.anchor = self
+        }
     }
 }

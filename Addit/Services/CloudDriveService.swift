@@ -37,6 +37,13 @@ protocol CloudDriveService {
     func upsertCoverImage(inFolder folderId: String, data: Data, fileName: String) async throws -> DriveItem
     func findFile(named fileName: String, inFolder folderId: String) async throws -> DriveItem?
     func getFileMetadata(fileId: String) async throws -> DriveItem
+    /// Whether `error`, from asking this service about a file or folder,
+    /// means the item is gone for this account: deleted, or no longer shared
+    /// with it. Never a failed connection or a lost session — being offline
+    /// fails the same requests, and reading that as gone would offer to
+    /// rescue an album that's fine. (In the trash shows as `trashed` on a
+    /// metadata answer instead, on Drive.)
+    func isGone(_ error: Error) -> Bool
     func renameFile(fileId: String, newName: String) async throws -> DriveItem
     /// Writes the provider's own description field. An empty string clears
     /// it. Album blurbs live here rather than in `.addit-data` so they are

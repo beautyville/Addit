@@ -21,13 +21,22 @@ final class TransferService {
         /// Tracks added to an album from edit mode's + menu — see
         /// `TransferService+AddTracks.swift`.
         case addTracks
+        /// A removed album's tracks, kept from the phone's own copies — see
+        /// `TransferService+KeepCopy.swift`.
+        case keepCopy(destinationName: String)
 
         var verb: String {
             switch self {
             case .duplicate(let name): return "Copying to \(name)"
             case .saveToDevice: return "Saving to iPhone"
             case .addTracks: return "Adding tracks"
+            case .keepCopy(let name): return "Keeping a copy in \(name)"
             }
+        }
+
+        var isKeepCopy: Bool {
+            if case .keepCopy = self { return true }
+            return false
         }
 
         /// Whether a second request for the same album is a repeat to drop.
@@ -61,7 +70,19 @@ final class TransferService {
     /// album's page to say. Kept here rather than in the page because the job
     /// outlives it: an upload that fails after you've left the album is
     /// reported when you come back, instead of into a view that's gone.
-    var failures: [String: String] = [:]
+    var failures: [String: Failure] = [:]
+
+    /// A failed job's alert: its heading names the job, since the page shows
+    /// whichever kind failed.
+    struct Failure: Equatable {
+        let title: String
+        let message: String
+    }
+
+    /// A kept copy waiting on where in its account's cloud it goes, after a
+    /// switch to that account rebuilt the screen and took the page that asked
+    /// with it. `ContentView` asks instead — see `switchAccount(thenChooseFolderFor:…)`.
+    var keepCopyAwaitingFolder: KeepCopyFolderRequest?
 
     var active: Job? { jobs.first }
     var isBusy: Bool { !jobs.isEmpty }

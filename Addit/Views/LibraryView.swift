@@ -47,8 +47,9 @@ struct LibraryView: View {
     @State private var showCreateAlbum = false
     @State private var showSettings = false
     /// Set just before pushing an album so the navigation destination
-    /// opens it with inline edit mode armed; cleared when the library
-    /// reappears. Replaces the old AlbumMetadataEditorSheet presentation.
+    /// opens it with inline edit mode armed; cleared once that album's page
+    /// is off the stack (the `onChange(of: libraryPath)` below). Replaces the
+    /// old AlbumMetadataEditorSheet presentation.
     @State private var pendingEditAlbumId: String?
 
     /// Storage usage per account email, for the account switcher.
@@ -69,6 +70,8 @@ struct LibraryView: View {
         libraryPath.append(.album(album))
     }
     @AppStorage(LibraryLayout.storageKey) var layout: LibraryLayout = .grid
+    /// Which way the grid's labels go with the scroll (Developer settings).
+    @AppStorage(AppStorageKey.libraryLabelEffect) var labelEffect: LibraryLabelEffect = .recall
     /// The canvas's measure of each cover, kept here so leaving the canvas
     /// and coming back doesn't measure the library again. Never read by this
     /// view's body; the canvas reads it.
@@ -140,9 +143,35 @@ struct LibraryView: View {
     // cloud you have no account for, which prompts sign-in and moves only
     // if it succeeds; a cancel leaves you in the library you were already in.
 
+    /// The three libraries side by side, left to right, and round in a ring:
+    /// moving right — Google Drive to OneDrive, OneDrive to Local, Local back
+    /// round to Google Drive — slides like opening an album, the new library
+    /// coming in from the right; moving left slides like going back. Only the
+    /// albums slide; the dock and the bar hold still (`PageSlider`).
+    private static let libraryRing: [StorageSource] = [.googleDrive, .oneDrive, .localStorage]
+
+    /// Slides the page across when the library changes (`showLibrary`).
+    /// Static, not `@State`: switching to another account of a cloud rebuilds
+    /// this whole screen (`AdditApp.inUseAccounts`), and the slider has to
+    /// outlive that to tidy up its still (`PageSlider`).
+    private static let pageSlider = PageSlider()
+
+    /// Show `source`'s library, sliding the page across to it (`libraryRing`).
+    /// For the user's own switches; the self-heal and sign-out moves just
+    /// change, as nothing was asked for.
+    private func showLibrary(_ source: StorageSource) {
+        guard source != currentSource else { return }
+        let ring = Self.libraryRing
+        let from = ring.firstIndex(of: currentSource) ?? 0
+        let to = ring.firstIndex(of: source) ?? 0
+        Self.pageSlider.slide(forward: (to - from + ring.count) % ring.count == 1) {
+            storageSource = source.rawValue
+        }
+    }
+
     private func selectCloudLibrary(_ provider: AccountProvider) {
         if authService.selectProvider(provider) {
-            storageSource = provider.storageSource.rawValue
+            showLibrary(provider.storageSource)
         } else {
             // No account for that cloud yet — offer sign-in, and only move
             // once there's something to show. Moving first and retreating on
@@ -151,7 +180,7 @@ struct LibraryView: View {
             // you in a third library you never asked for.
             Task {
                 if await authService.addAccount(provider: provider) {
-                    storageSource = provider.storageSource.rawValue
+                    showLibrary(provider.storageSource)
                 }
             }
         }
@@ -165,7 +194,7 @@ struct LibraryView: View {
     }
 
     private func selectLocalLibrary() {
-        storageSource = StorageSource.localStorage.rawValue
+        showLibrary(.localStorage)
     }
 
     /// Sign into an additional cloud account and show its library.
@@ -179,7 +208,7 @@ struct LibraryView: View {
     private func addCloudAccount(_ provider: AccountProvider) {
         Task {
             if await authService.addAccount(provider: provider) {
-                storageSource = provider.storageSource.rawValue
+                showLibrary(provider.storageSource)
             }
         }
     }
@@ -187,7 +216,7 @@ struct LibraryView: View {
     /// Switch to a specific account (from the account switcher) and show
     /// its provider's library.
     private func selectAccount(_ account: Account) {
-        storageSource = account.provider.storageSource.rawValue
+        showLibrary(account.provider.storageSource)
         Task { await authService.switchAccount(to: account.email) }
     }
 
@@ -827,6 +856,7 @@ struct LibraryView: View {
                             : "Tap + to import audio from your iPhone")
                     )
                     .padding(.top, 100)
+                    .slideArrival(Self.pageSlider, key: currentSource)
                 }
             } else if layout == .canvas && !arranger.isArranging {
                 // Every album, folders or not, sorted by colour on a field
@@ -840,6 +870,7 @@ struct LibraryView: View {
                     reveal: canvasReveal
                 ) { album, size in
                     canvasCell(album, coverSize: size)
+                        .slideArrival(Self.pageSlider, key: currentSource)
                 }
             } else if layout == .list && !arranger.isArranging {
                 // Arranging is always the grid, list layout or not: dragging
@@ -848,19 +879,27 @@ struct LibraryView: View {
                 ScrollViewReader { proxy in
                     List {
                         if !searchText.isEmpty {
-                            ForEach(searchResults) { album in albumRow(album) }
+                            ForEach(searchResults) { album in
+                                albumRow(album).slideArrival(Self.pageSlider, key: currentSource)
+                            }
                         } else {
                             ForEach(arrangement.items) { item in
                                 switch item {
                                 case .album(let album):
                                     albumRow(album)
+                                        .slideArrival(Self.pageSlider, key: currentSource)
                                 case .folder(let folder):
                                     folderRow(folder, albums: arrangement.contents[folder.folderID] ?? [])
+                                        .slideArrival(Self.pageSlider, key: currentSource)
                                 }
                             }
                         }
                     }
                     .listStyle(.plain)
+                    // Another library arrives at its top, like a page you've
+                    // just opened (`showLibrary`), and so does each search's
+                    // matches, from the first (`GridIdentity.query`).
+                    .id(ListIdentity(library: currentSource, query: searchText))
                     .tracksScrollOffset(into: scrollOffset)
                     .gesture(listHoldGesture())
                     // A list row's height doesn't change with the scroll, so
@@ -921,6 +960,9 @@ struct LibraryView: View {
                         // At least a screen tall, so the whole empty stretch
                         // under a short library is somewhere to tap "done".
                         .frame(minHeight: geo.size.height, alignment: .top)
+                        // Inside the scroll view, so the slide knows which one
+                        // is the new library's (`PageSlider`).
+                        .slideArrival(Self.pageSlider, key: currentSource)
                         .background {
                             // Tapping away from every card ends arranging, as
                             // tapping the wallpaper does on the Home Screen.
@@ -940,11 +982,19 @@ struct LibraryView: View {
                     // `tracksScrollOffset`: a label growing on a row above the
                     // visible ones moves the scroll, and that mustn't turn them.
                     .revealsLibraryLabels(
-                        line, rows: rows, inset: Self.gridPadding, showingAllOn: showAllLabelsRequest,
+                        line, effect: labelEffect, rows: rows, inset: Self.gridPadding,
+                        showingAllOn: showAllLabelsRequest,
                         scrollView: { arranger.gridScrollView }, offset: scrollOffset
                     ) { labels in
                         arranger.grid.labels = labels
                     }
+                    // A new effect starts on a new grid, at the top: the label
+                    // state it replaces described rows above the screen, and a
+                    // lazy grid can't take those changing under it. So does
+                    // another library, for that reason and because it arrives
+                    // like a page you've just opened (`showLibrary`). And so
+                    // does every search (`GridIdentity.query`).
+                    .id(GridIdentity(effect: labelEffect, library: currentSource, query: searchText))
                     // Belt to the recognizer's braces: it already refuses to
                     // share the touch with the scroll, but nothing should be
                     // able to scroll the grid out from under a card in hand.
@@ -969,6 +1019,7 @@ struct LibraryView: View {
         }
         .appBackground()
         .statusBarBlur()
+        .pageSlider(Self.pageSlider)
         .navigationTitle(arranger.isArranging ? "Arrange Library" : "")
         .onAppear {
             // Self-heal: a cloud library whose provider has no account
@@ -1066,25 +1117,53 @@ struct LibraryView: View {
                 .navigationBarTitleDisplayMode(.inline)
             }
         }
-        // Popping back to the library disarms any pending edit push, so a
-        // later plain tap on the same album opens it normally.
-        .onAppear { pendingEditAlbumId = nil }
+        // Disarms a pending edit push once that album's page is off the
+        // stack, so a later plain tap on the same album opens it normally.
+        // It used to disarm whenever the library appeared, which stands in
+        // for "popped back" but isn't it: anything that disarmed between the
+        // arm and the page being built opened the new album in view mode,
+        // and Create New's pushes once did (2026-12-10, not reproduced since).
+        // The path is what actually says the page has gone.
+        .onChange(of: libraryPath) { _, path in
+            guard let id = pendingEditAlbumId, !path.contains(where: { route in
+                guard case .album(let album) = route else { return false }
+                return album.googleFolderId == id
+            }) else { return }
+            pendingEditAlbumId = nil
+        }
         .toolbar {
             if arranger.isArranging {
                 ToolbarItem(placement: .topBarLeading) {
-                    // Right after a sort, the same button takes it back — for
-                    // the grid that was sorted, the library or one folder.
-                    let canUndo = arranger.colorSortUndo.map { $0.folderID == arranger.openFolderID } ?? false
+                    // Right after a sort, Undo Sort leads the menu — for the
+                    // grid that was sorted, the library or one folder.
+                    let canUndo = arranger.sortUndo.map { $0.folderID == arranger.openFolderID } ?? false
                     // One ellipsis for what arranging can do to the grid in
-                    // view: sort it, and in a folder, disband it (2026-10-28).
+                    // view: sort it (colour since 2026-10-28; artist and
+                    // title A–Z since 2026-11-17), and in a folder, disband it.
                     Menu {
-                        Button {
-                            if canUndo { undoColorSort() } else { sortByColor() }
-                        } label: {
-                            Label(
-                                canUndo ? "Undo Sort" : "Sort by Color",
-                                systemImage: canUndo ? "arrow.uturn.backward" : "paintpalette"
-                            )
+                        if canUndo {
+                            Button {
+                                undoSort()
+                            } label: {
+                                Label("Undo Sort", systemImage: "arrow.uturn.backward")
+                            }
+                        }
+                        Section {
+                            Button {
+                                sort(by: .color)
+                            } label: {
+                                Label("Sort by Color", systemImage: "paintpalette")
+                            }
+                            Button {
+                                sort(by: .artist)
+                            } label: {
+                                Label("Sort by Artist", systemImage: "person")
+                            }
+                            Button {
+                                sort(by: .title)
+                            } label: {
+                                Label("Sort by Title", systemImage: "textformat")
+                            }
                         }
                         if arranger.openFolderID != nil {
                             Button {
@@ -1394,6 +1473,17 @@ struct LibraryView: View {
         } message: { album in
             Text(removalMessage(for: album))
         }
+        // A removed album discarded from its own page's offer, sent once the
+        // page is gone. Through `removeAlbum` like any other removal, which
+        // also drops a sort's undo that still holds the album. Not while a
+        // route still does: a page covered by another, rather than popped,
+        // would read the deleted album when it came back.
+        .onReceive(NotificationCenter.default.publisher(for: .removedAlbumDiscarded)) { note in
+            guard let id = note.object as? PersistentIdentifier,
+                  let album = albums.first(where: { $0.persistentModelID == id }),
+                  !libraryPath.contains(.album(album)) else { return }
+            removeAlbum(album)
+        }
     }
 
     private func clearLocalStorage() {
@@ -1422,7 +1512,7 @@ struct LibraryView: View {
     func removeAlbum(_ album: Album) {
         // A sort's undo holds this album; the order it would restore no
         // longer describes the library once it's gone.
-        arranger.colorSortUndo = nil
+        arranger.sortUndo = nil
         // Both of these read the records, so both run *before* the delete.
         // The player holds Track model objects; left in its queue they'd be
         // detached models it would trap on at the next gapless preload.
@@ -1944,19 +2034,32 @@ extension EnvironmentValues {
 struct AlbumArtworkThumbnail: View {
     let album: Album
     var size: CGFloat = 148
-    /// `defaultCornerRadius` everywhere a cover is drawn on its own; a folder
-    /// tile's minis shrink it with the cover (`FolderTile.miniCornerRadius`).
+    /// `defaultCornerRadius` everywhere a cover is drawn on its own; a list
+    /// row's, and the minis on a list row's folder tile, take
+    /// `rowCornerRadius`.
     var cornerRadius: CGFloat = defaultCornerRadius
-    /// Cosmos's corner, measured off a screenshot of its grid: a continuous
-    /// 3¼pt on a 183pt tile, fitted to the anti-aliased edge. Every cover in
-    /// the library — grid, list, folders, the card in hand — and the folder
-    /// tiles among them share it.
-    static let defaultCornerRadius: CGFloat = 3.25
+    /// The album page's cover corner (`AlbumDetailView.coverCorner`), the same
+    /// 12pt rather than the same proportion — so on a library cover, under
+    /// half that one's width, it reads rounder. On trial since 2026-11-12, at
+    /// the user's ask for "a little more rounded"; it was Cosmos's 3¼pt,
+    /// measured off a screenshot of its grid. Every cover in the library —
+    /// grid, open folder, canvas, the card in hand — and the folder tiles
+    /// among them share it.
+    static let defaultCornerRadius: CGFloat = 12
+    /// A list row's 48pt cover: the old 3¼pt, which on a cover that size is
+    /// about the grid's proportion — 12pt there is a quarter of the side.
+    static let rowCornerRadius: CGFloat = 3.25
+
+    /// The corner for a cover, or a folder tile's mini, on a tile `side`
+    /// across: a list row's below the grid's sizes.
+    static func cornerRadius(forTile side: CGFloat) -> CGFloat {
+        side >= 100 ? defaultCornerRadius : rowCornerRadius
+    }
     /// The hairline round every cover: `GlassRim`'s base line, the one folder
     /// tiles draw under their gyro lobe, so a cover and a folder share an
     /// edge. Light in dark mode — a dark sleeve on the dark background is what
-    /// it has to find, and light mode's dark line (`ThemeService.forcesDark`
-    /// keeps that mode in reserve) would vanish into exactly those covers.
+    /// it has to find, and light mode's dark line (light is a developer
+    /// setting, off by default) would vanish into exactly those covers.
     /// White at 8% at first (2026-10-01), "super duper faint" as asked;
     /// raised to the rim's 12% the next day for a touch more edge.
     static func edge(_ scheme: ColorScheme) -> Color {
@@ -2125,3 +2228,26 @@ struct AlbumArtworkThumbnail: View {
     }
 }
 
+/// What a fresh library grid is keyed on: a new label effect, another
+/// library, or another search starts a new grid at the top.
+private struct GridIdentity: Hashable {
+    let effect: LibraryLabelEffect
+    let library: StorageSource
+    /// The search field's text, so each search's matches start from the
+    /// first, at rest, with the top rows named. Shown on the library's grid,
+    /// they came in wherever the library had been scrolled to: the content
+    /// shrank under the offset, the scroll view pulled it back only to the
+    /// new end — the last two rows where the top two rest (`gridRunway`) —
+    /// and every match before those sat above the screen, nameless too if
+    /// the scroll down had put the labels away. Reported as a search for
+    /// "deat" finding nothing, now and then (2026-12-03). The library comes
+    /// back at its top after a search, like a page you've just opened.
+    let query: String
+}
+
+/// The list's `GridIdentity`: another library, or another search, starts
+/// it at its top.
+private struct ListIdentity: Hashable {
+    let library: StorageSource
+    let query: String
+}

@@ -7,6 +7,7 @@ struct ContentView: View {
     @Environment(ThemeService.self) private var themeService
     @Environment(CloudServiceRouter.self) private var cloudRouter
     @Environment(ShareLinkService.self) private var shareLinks
+    @Environment(TransferService.self) private var transfers
     @Environment(\.modelContext) private var modelContext
     @Environment(\.colorScheme) private var colorScheme
     @State private var libraryPath: [LibraryRoute] = []
@@ -19,6 +20,9 @@ struct ContentView: View {
     /// The first-run intro has been read through to its last card.
     @AppStorage(AppStorageKey.hasSeenWelcomeIntro) private var hasSeenWelcomeIntro = false
     @State private var showWelcomeIntro = false
+    /// Developer settings' Replay Sign-In: the sign-in screen in the library's
+    /// place, sessions untouched.
+    @AppStorage(AppStorageKey.replaysSignIn) private var replaysSignIn = false
 
     /// Whether the library — as opposed to the splash or the sign-in screen —
     /// is the branch on screen. Named rather than inlined because the intro's
@@ -28,7 +32,15 @@ struct ContentView: View {
     private var isShowingLibrary: Bool {
         !authService.isRestoringSession
             && !authService.isSwitchingAccount
-            && (authService.isSignedIn || usesLocalOnly)
+            && Self.opensLibrary(isSignedIn: authService.isSignedIn,
+                                 usesLocalOnly: usesLocalOnly,
+                                 replaysSignIn: replaysSignIn)
+    }
+
+    /// Library or sign-in screen, once there's a session to go on. Shared with
+    /// `AccountContainerView`, whose launch hands over differently to each.
+    static func opensLibrary(isSignedIn: Bool, usesLocalOnly: Bool, replaysSignIn: Bool) -> Bool {
+        (isSignedIn || usesLocalOnly) && !replaysSignIn
     }
 
     var body: some View {
@@ -105,6 +117,13 @@ struct ContentView: View {
         // on the sign-in screen because the box can be missed from the
         // library too — adding an account, switching, or a relaunch.
         .driveAccessPrompt()
+        // A removed album's copy going to an account that wasn't in use: the
+        // switch to it rebuilt this screen and took the album's page, so the
+        // folder is asked for here, over the library the copy will land in.
+        .keepCopyFolderPicker(Binding(
+            get: { transfers.keepCopyAwaitingFolder },
+            set: { transfers.keepCopyAwaitingFolder = $0 }
+        ))
         // Watches the whole condition, not just arrival at the library, so
         // clearing the flag from Settings brings the intro back without a
         // relaunch. `initial: true` covers the launch that restores a session,

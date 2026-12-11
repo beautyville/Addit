@@ -67,8 +67,21 @@ enum AppStorageKey {
 
     /// The first-run intro has been read to its last card. Written by
     /// `ContentView`, which presents it; cleared by the debug-only replay row
-    /// in `SettingsView`.
+    /// in Developer settings (`SettingsView.swift`).
     static let hasSeenWelcomeIntro = "hasSeenWelcomeIntro"
+
+    /// The sign-in screen is up because Developer settings asked to see it
+    /// again, not because nobody is signed in. `ContentView` shows it in
+    /// place of the library while this is set; `SignInView` clears it on the
+    /// way out — "just use local", or a sign-in that goes through. Stored,
+    /// so a replay outlives a relaunch, and "just use local" is still there
+    /// to end it.
+    static let replaysSignIn = "replaysSignIn"
+
+    /// Which way the library grid's labels go with the scroll — a
+    /// `LibraryLabelEffect.rawValue`, picked in Developer settings and read
+    /// by `LibraryView`.
+    static let libraryLabelEffect = "libraryLabelEffect"
 
     /// Which of the three parallel libraries is on screen — a
     /// `StorageSource.rawValue`. `LibraryView` owns it, but every sign-in

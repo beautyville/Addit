@@ -78,7 +78,10 @@ extension TransferService {
                     ($0 as NSString).deletingPathExtension
                 })
                 let verb = failed.count == 1 ? "wasn't" : "weren't"
-                failures[albumId] = "\(names) \(verb) added. \(firstError.localizedDescription)"
+                failures[albumId] = Failure(
+                    title: "Couldn't Add Tracks",
+                    message: "\(names) \(verb) added. \(firstError.localizedDescription)"
+                )
             }
         }
     }

@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import simd
 
 /// Picks one representative colour out of album art, for UI that should take on
 /// the record's character instead of the app's accent.
@@ -39,6 +40,57 @@ nonisolated enum CoverColor {
     /// whatever they were using rather than render the grey that a
     /// "closest match" would hand back.
     static func accent(from image: UIImage) -> Color? {
+        guard let best = swatches(in: image)?.first else { return nil }
+        return Color(hue: Double(best.hue), saturation: Double(best.saturation), brightness: Double(best.brightness))
+    }
+
+    /// The cover's two colours, for the playing-track orb (`PlasmaOrbColors`):
+    /// the accent, and the next most vibrant hue at least 45° round the wheel
+    /// from it — a second colour the eye finds on the sleeve, not a shade of
+    /// the first — so long as it carries a little of the cover (scored at
+    /// least 0.15 of the accent: a few pixels of a strong colour, a few more of
+    /// a dull one). A cover with one colour in it gets that colour turned 40°
+    /// for its second, toward its next hue if it has one, so there are always
+    /// two. `nil` where `accent` is.
+    static func palette(from image: UIImage) -> CoverPalette? {
+        guard let swatches = swatches(in: image), let first = swatches.first else { return nil }
+        let apart = swatches.dropFirst().first {
+            hueDistance($0.hue, first.hue) >= 45.0 / 360 && $0.score >= 0.15 * first.score
+        }
+        var second = first
+        if let apart {
+            second = apart
+        } else {
+            var way: CGFloat = 1
+            if let next = swatches.dropFirst().first {
+                var toward = next.hue - first.hue
+                if toward > 0.5 { toward -= 1 } else if toward < -0.5 { toward += 1 }
+                way = toward < 0 ? -1 : 1
+            }
+            second.hue = (first.hue + way * 40.0 / 360 + 1).truncatingRemainder(dividingBy: 1)
+        }
+        return CoverPalette(primary: rgb(first), secondary: rgb(second))
+    }
+
+    /// One hue bin's pixels: how many, and their mean hue, saturation and
+    /// brightness.
+    private struct Swatch {
+        var bin: Int
+        var count: Int
+        var hue: CGFloat
+        var saturation: CGFloat
+        var brightness: CGFloat
+
+        /// Population picks the region, saturation breaks the tie between
+        /// regions of similar size. The square root is the important part:
+        /// against a raw count, a washed-out sky covering half the sleeve
+        /// outvotes everything, and every cover with a sky returns blue.
+        var score: CGFloat { sqrt(CGFloat(count)) * (0.35 + saturation) }
+    }
+
+    /// Every hue bin that kept any pixels, most vibrant first (ties to the
+    /// lower bin); `nil` when the image can't be read.
+    private static func swatches(in image: UIImage) -> [Swatch]? {
         guard let cgImage = image.cgImage else { return nil }
 
         let side = sampleSide
@@ -94,31 +146,31 @@ nonisolated enum CoverColor {
             brightnessTotals[bin] += brightness
         }
 
-        var bestBin: Int?
-        var bestScore: CGFloat = 0
+        var swatches: [Swatch] = []
         for bin in 0..<hueBins where counts[bin] > 0 {
             let n = CGFloat(counts[bin])
-            let saturation = saturationTotals[bin] / n
-            // Population picks the region, saturation breaks the tie between
-            // regions of similar size. The square root is the important part:
-            // against a raw count, a washed-out sky covering half the sleeve
-            // outvotes everything, and every cover with a sky returns blue.
-            let score = sqrt(n) * (0.35 + saturation)
-            if score > bestScore {
-                bestScore = score
-                bestBin = bin
-            }
+            // Averaging hue is only safe because it happens *within* one bin —
+            // there's no wraparound to fall foul of inside a 15° window.
+            swatches.append(Swatch(bin: bin, count: counts[bin], hue: hueTotals[bin] / n,
+                                   saturation: saturationTotals[bin] / n, brightness: brightnessTotals[bin] / n))
         }
+        return swatches.sorted { $0.score != $1.score ? $0.score > $1.score : $0.bin < $1.bin }
+    }
 
-        guard let bin = bestBin else { return nil }
-        let n = CGFloat(counts[bin])
-        // Averaging hue is only safe because it happens *within* one bin —
-        // there's no wraparound to fall foul of inside a 15° window.
-        return Color(
-            hue: Double(hueTotals[bin] / n),
-            saturation: Double(saturationTotals[bin] / n),
-            brightness: Double(brightnessTotals[bin] / n)
-        )
+    /// How far apart two hues are round the wheel, in turns (0…0.5).
+    private static func hueDistance(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
+        let d = abs(a - b)
+        return min(d, 1 - d)
+    }
+
+    /// A swatch as sRGB components.
+    private static func rgb(_ swatch: Swatch) -> SIMD3<Float> {
+        let v = Float(swatch.brightness), s = Float(swatch.saturation), h = Float(swatch.hue)
+        let k = SIMD3<Float>(5, 3, 1) + SIMD3(repeating: h * 6)
+        let f = SIMD3<Float>(k.x.truncatingRemainder(dividingBy: 6), k.y.truncatingRemainder(dividingBy: 6),
+                             k.z.truncatingRemainder(dividingBy: 6))
+        let ramp = simd_clamp(simd_min(f, SIMD3(repeating: 4) - f), SIMD3(repeating: 0), SIMD3(repeating: 1))
+        return SIMD3(repeating: v) - v * s * ramp
     }
 
     /// Inline RGB→HSB. `UIColor.getHue` would allocate an object per pixel.
@@ -146,4 +198,11 @@ nonisolated enum CoverColor {
 
         return (hue, high == 0 ? 0 : delta / high, high)
     }
+}
+
+/// A cover's two colours, as sRGB components (0…1): its accent and a second
+/// hue (`CoverColor.palette(from:)`).
+nonisolated struct CoverPalette: Equatable, Sendable {
+    var primary: SIMD3<Float>
+    var secondary: SIMD3<Float>
 }

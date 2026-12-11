@@ -5,9 +5,10 @@ import SwiftUI
 /// (classic LED meter), unlit pixels stay grey so the whole grid is always
 /// visible.
 ///
-/// Used at two very different sizes: `side: 6` at 20pt beside the currently
-/// playing track in the album view, and `side: 16` filling the full player's EQ
-/// page. Everything about a cell — gap, corner radius, bloom — is expressed as
+/// Used at two very different sizes: `side: 16` filling the full player's EQ
+/// page, and `side: 6` at 20pt beside the playing track in an album's
+/// tracklist — where it was the mark until 2026-12-04 and is now only what a
+/// device without Metal gets in place of `GlobeBeatOrb`. Everything about a cell — gap, corner radius, bloom — is expressed as
 /// a ratio of the cell itself, so the two read as the same object at different
 /// scales rather than as a small tidy grid and a large sparse one.
 ///
@@ -39,6 +40,18 @@ struct PixelEQGrid: View {
     /// the grid up doesn't quietly restyle the small one.
     private static let gapRatio: CGFloat = 0.4
 
+    /// The bloom under a lit cell: grown by `bloomSpread` cells on every side,
+    /// then blurred with a radius of `bloomBlur` cells — the ratios the 2.5pt
+    /// cell was tuned with.
+    private static let bloomSpread: CGFloat = 0.2
+    private static let bloomBlur: CGFloat = 0.64
+    /// How far the bloom reaches past the grid's edge, in cells: its spread
+    /// plus three blur radii, past which a gaussian has nothing left to show.
+    /// The canvas is drawn that much bigger than the grid on every side,
+    /// because a `Canvas` can't draw outside its own frame — sized to the
+    /// grid, the edge cells' glow was cut off in a straight line all round.
+    private static let bloomReach: CGFloat = bloomSpread + 3 * bloomBlur
+
     /// Green (bottom row) → red (top row).
     private static func rowColors(side: Int) -> [Color] {
         (0..<side).map { row in
@@ -55,53 +68,67 @@ struct PixelEQGrid: View {
         let glow = colorScheme == .dark
         let colors = Self.rowColors(side: side)
 
-        Canvas { context, canvasSize in
+        GeometryReader { proxy in
+            let grid = proxy.size
             let n = side
             // Solve total = n·cell + (n-1)·gap with gap = ratio·cell.
-            let cell = canvasSize.width / (CGFloat(n) + CGFloat(n - 1) * Self.gapRatio)
-            let gap = cell * Self.gapRatio
-            guard cell > 0 else { return }
+            let cell = grid.width / (CGFloat(n) + CGFloat(n - 1) * Self.gapRatio)
+            // Room for the bloom past the grid's edge. None without a bloom, so
+            // light mode draws exactly what it always has.
+            let margin = glow ? max(0, cell) * Self.bloomReach : 0
 
-            func cellRect(col: Int, row: Int) -> CGRect {
-                CGRect(
-                    x: CGFloat(col) * (cell + gap),
-                    // row 0 = bottom of the canvas
-                    y: canvasSize.height - cell - CGFloat(row) * (cell + gap),
-                    width: cell,
-                    height: cell
-                )
-            }
+            Canvas { context, _ in
+                let gap = cell * Self.gapRatio
+                guard cell > 0 else { return }
 
-            let litCounts = (0..<n).map { isPlaying ? litRows(bands: bands, column: $0) : 0 }
+                func cellRect(col: Int, row: Int) -> CGRect {
+                    CGRect(
+                        x: margin + CGFloat(col) * (cell + gap),
+                        // row 0 = bottom of the grid
+                        y: margin + grid.height - cell - CGFloat(row) * (cell + gap),
+                        width: cell,
+                        height: cell
+                    )
+                }
 
-            // Phosphor bloom pass: one blurred layer under all lit cells so
-            // they read as emitting light (Phosphor language; dark mode only).
-            // Blur and spread scale with the cell — at the ratios the 2.5pt
-            // cell was tuned with — or the bloom vanishes at 16×16.
-            if glow {
-                context.drawLayer { layer in
-                    layer.addFilter(.blur(radius: cell * 0.64))
-                    for col in 0..<n {
-                        for row in 0..<litCounts[col] {
-                            layer.fill(
-                                Path(cellRect(col: col, row: row).insetBy(dx: -cell * 0.2, dy: -cell * 0.2)),
-                                with: .color(colors[row].opacity(0.65))
-                            )
+                let litCounts = (0..<n).map { isPlaying ? litRows(bands: bands, column: $0) : 0 }
+
+                // Phosphor bloom pass: one blurred layer under all lit cells so
+                // they read as emitting light (Phosphor language; dark mode only).
+                // Blur and spread scale with the cell — at the ratios the 2.5pt
+                // cell was tuned with — or the bloom vanishes at 16×16.
+                if glow {
+                    context.drawLayer { layer in
+                        layer.addFilter(.blur(radius: cell * Self.bloomBlur))
+                        for col in 0..<n {
+                            for row in 0..<litCounts[col] {
+                                let spread = cell * Self.bloomSpread
+                                layer.fill(
+                                    Path(cellRect(col: col, row: row).insetBy(dx: -spread, dy: -spread)),
+                                    with: .color(colors[row].opacity(0.65))
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            // Crisp pixel pass.
-            for col in 0..<n {
-                for row in 0..<n {
-                    let color = row < litCounts[col] ? colors[row] : Color.gray.opacity(0.3)
-                    context.fill(
-                        Path(roundedRect: cellRect(col: col, row: row), cornerRadius: cell * 0.25),
-                        with: .color(color)
-                    )
+                // Crisp pixel pass.
+                for col in 0..<n {
+                    for row in 0..<n {
+                        let color = row < litCounts[col] ? colors[row] : Color.gray.opacity(0.3)
+                        context.fill(
+                            Path(roundedRect: cellRect(col: col, row: row), cornerRadius: cell * 0.25),
+                            with: .color(color)
+                        )
+                    }
                 }
             }
+            // The grid's own square plus the bloom's room all round, shifted back
+            // so the cells land where they always have. Nothing here takes a
+            // touch, so the bigger frame can't steal one from what's beside it.
+            .frame(width: grid.width + 2 * margin, height: grid.height + 2 * margin)
+            .offset(x: -margin, y: -margin)
+            .allowsHitTesting(false)
         }
         .frame(width: size, height: size)
         .onAppear { analyzer.addConsumer(consumerId) }

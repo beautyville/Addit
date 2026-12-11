@@ -249,6 +249,14 @@ final class OneDriveService: CloudDriveService {
         return mapped
     }
 
+    /// Graph answers a deleted item with 404 (410 once it's purged), and one
+    /// that's no longer shared with this account with 403 or 404 — the same
+    /// statuses folder tracking reads as gone. A recycled item is a 404 too.
+    func isGone(_ error: Error) -> Bool {
+        guard case OneDriveError.badResponse(let status, _) = error else { return false }
+        return [403, 404, 410].contains(status)
+    }
+
     @discardableResult
     func renameFile(fileId: String, newName: String) async throws -> DriveItem {
         let body = try JSONSerialization.data(withJSONObject: ["name": newName])

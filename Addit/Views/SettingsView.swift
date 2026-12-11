@@ -2,41 +2,13 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(ThemeService.self) private var themeService
-    /// Which scheme's accent the picker sheet is currently editing.
-    /// `nil` = sheet closed. Driving presentation off this optional
-    /// (instead of a separate `Bool`) means the sheet always knows
-    /// which scheme to operate on without an extra prop drill.
-    @State private var editingScheme: ColorScheme? = nil
     /// Same defaults key the library's layout menu writes, so the two stay in
     /// lockstep with no plumbing. Icons is the default for a fresh install.
     @AppStorage(LibraryLayout.storageKey) private var layout: LibraryLayout = .grid
-    #if DEBUG
-    /// Debug only, so the once-ever intro can be looked at more than once
-    /// while its copy is still being written.
-    @AppStorage(AppStorageKey.hasSeenWelcomeIntro) private var hasSeenWelcomeIntro = false
-    #endif
 
     var body: some View {
         NavigationStack {
             Form {
-                // Hidden while the app is pinned to dark — a picker that
-                // changes nothing is worse than no picker. The control is
-                // otherwise untouched and comes back with `forcesDark`.
-                if !ThemeService.forcesDark {
-                    Section {
-                        Picker("Appearance", selection: Binding(
-                            get: { themeService.appearanceMode },
-                            set: { themeService.appearanceMode = $0 }
-                        )) {
-                            ForEach(AppearanceMode.allCases, id: \.self) { mode in
-                                Text(mode.label).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                }
-
                 Section("Library") {
                     Picker("Layout", selection: $layout) {
                         ForEach(LibraryLayout.allCases) { option in
@@ -44,15 +16,6 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                }
-
-                // Per-scheme accent rows. Each shows its own swatch so
-                // the user sees both colors at a glance even while
-                // viewing in a single mode. Tapping either opens the
-                // same picker sheet, scoped to that scheme.
-                Section("Default Color") {
-                    accentRow(label: "Light Mode", scheme: .light)
-                    accentRow(label: "Dark Mode", scheme: .dark)
                 }
 
                 Section {
@@ -67,18 +30,13 @@ struct SettingsView: View {
                     Text("Addit plays music from your own cloud storage and hosts nothing itself. You are responsible for holding the rights to what you add, play and share. Who can open a shared album is decided by your cloud provider's permissions, not by Addit.")
                 }
 
-                #if DEBUG
-                Section("Developer") {
-                    NavigationLink("Cache Inspector") {
-                        CacheInspectorView()
+                Section {
+                    NavigationLink("Developer") {
+                        // The pushed screen's own `dismiss` would only pop it;
+                        // the replays need the whole sheet gone.
+                        DeveloperSettingsView(closeSettings: { dismiss() })
                     }
-                    Button("Replay Welcome Intro") {
-                        hasSeenWelcomeIntro = false
-                        dismiss()
-                    }
-                    .disabled(!hasSeenWelcomeIntro)
                 }
-                #endif
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -88,13 +46,6 @@ struct SettingsView: View {
                         dismiss()
                     }
                 }
-            }
-            .sheet(item: Binding(
-                get: { editingScheme.map(SchemeIdentifier.init) },
-                set: { editingScheme = $0?.scheme }
-            )) { identifier in
-                AccentColorPickerSheet(scheme: identifier.scheme)
-                    .scrollIndicators(.hidden)
             }
         }
     }
@@ -112,6 +63,99 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             .contentShape(Rectangle())
+        }
+    }
+}
+
+/// Appearance and the default colour, and the tools for looking at parts of
+/// the app again. In every build, since the colours are here (2026-11-12, at
+/// the user's ask); the tools are debug builds only, as they always were.
+private struct DeveloperSettingsView: View {
+    /// Dismisses Settings itself, not just this screen.
+    let closeSettings: () -> Void
+
+    @Environment(ThemeService.self) private var themeService
+    /// Which scheme's accent the picker sheet is currently editing.
+    /// `nil` = sheet closed. Driving presentation off this optional
+    /// (instead of a separate `Bool`) means the sheet always knows
+    /// which scheme to operate on without an extra prop drill.
+    @State private var editingScheme: ColorScheme? = nil
+    #if DEBUG
+    /// Debug only, so the once-ever intro can be looked at more than once
+    /// while its copy is still being written.
+    @AppStorage(AppStorageKey.hasSeenWelcomeIntro) private var hasSeenWelcomeIntro = false
+    /// The sign-in screen over the library, sessions untouched. It needs no
+    /// way back from here: every exit from that screen ends it, and "just use
+    /// local" is always one of them (`SignInView`).
+    @AppStorage(AppStorageKey.replaysSignIn) private var replaysSignIn = false
+    #endif
+    @AppStorage(AppStorageKey.libraryLabelEffect) private var labelEffect: LibraryLabelEffect = .recall
+
+    var body: some View {
+        Form {
+            // Dark by default (`ThemeService`). Light is the app's reserve
+            // mode and hasn't been looked over since it was pinned to dark.
+            Section {
+                Picker("Appearance", selection: Binding(
+                    get: { themeService.appearanceMode },
+                    set: { themeService.appearanceMode = $0 }
+                )) {
+                    ForEach(AppearanceMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            // Per-scheme accent rows. Each shows its own swatch so
+            // the user sees both colors at a glance even while
+            // viewing in a single mode. Tapping either opens the
+            // same picker sheet, scoped to that scheme.
+            Section("Default Color") {
+                accentRow(label: "Light Mode", scheme: .light)
+                accentRow(label: "Dark Mode", scheme: .dark)
+            }
+
+            // Which way the grid's titles go with the scroll, for trying the
+            // two side by side. Switching starts the grid over at the top.
+            Section {
+                Picker("Labels", selection: $labelEffect) {
+                    ForEach(LibraryLabelEffect.allCases) { effect in
+                        Text(effect.title).tag(effect)
+                    }
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("Library Scroll")
+            } footer: {
+                Text(labelEffect.summary)
+            }
+
+            #if DEBUG
+            Section("Tools") {
+                NavigationLink("Cache Inspector") {
+                    CacheInspectorView()
+                }
+                Button("Replay Welcome Intro") {
+                    hasSeenWelcomeIntro = false
+                    closeSettings()
+                }
+                .disabled(!hasSeenWelcomeIntro)
+                Button("Replay Sign-In") {
+                    closeSettings()
+                    replaysSignIn = true
+                }
+            }
+            #endif
+        }
+        .navigationTitle("Developer")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: Binding(
+            get: { editingScheme.map(SchemeIdentifier.init) },
+            set: { editingScheme = $0?.scheme }
+        )) { identifier in
+            AccentColorPickerSheet(scheme: identifier.scheme)
+                .scrollIndicators(.hidden)
         }
     }
 

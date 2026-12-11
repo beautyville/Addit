@@ -43,6 +43,24 @@ struct LoadingSplashView: View {
     /// while the last of the field is still visible and the two motions muddle.
     static let blackoutHold: Double = 0.12
 
+    /// The fade when the launch hands over to the sign-in screen instead,
+    /// quicker than `blackoutFade` (asked for "somewhat quickly"): here the
+    /// mark stays exactly where it is and becomes the sign-in screen's, so
+    /// the fade is a change of scene around it rather than the end of the
+    /// launch, and the house and buttons are waiting.
+    static let signInFade: Double = 0.3
+
+    /// How long the house and the buttons take to come in from the screen's
+    /// edges once the field has gone (`SignInView`'s `Arrival`).
+    static let signInArrival: Double = 0.55
+
+    /// The mark's cap height. `SignInView` draws its own at this size, in the
+    /// same place — the middle of the whole screen — so the launch can hand
+    /// the mark over without moving it.
+    static let markSize: CGFloat = 46
+    /// The extra light the splash drives its mark with (`AdditWordmark.lift`).
+    static let markLift: Double = 0.30
+
     /// Fades the *field* down to the black behind it, which is what the launch
     /// does at the end of `launchHold` before handing over to the library.
     /// Animated by the caller.
@@ -56,6 +74,11 @@ struct LoadingSplashView: View {
     /// switch, where there's a real wait behind it and nothing to hand over to
     /// at any particular moment.
     var isBlackedOut: Bool = false
+
+    /// The launch is about to hand over to the sign-in screen in place: as
+    /// the field fades, the mark lets its extra light down to the sign-in
+    /// screen's none, so the two marks are the same picture at the swap.
+    var settlesMark: Bool = false
 
     /// The plaque the wordmark stands on: raked to the letters' own angle, so
     /// the mark reads as one object with a plinth rather than as an italic logo
@@ -83,11 +106,11 @@ struct LoadingSplashView: View {
                 // into layers going dark at different rates.
                 .opacity(isBlackedOut ? 0 : 1)
 
-            AdditWordmark(size: 46, lift: 0.30)
-                // Smaller than the sign-in screen's 51, which is not the
-                // obvious way round: that screen has more on it, but all of it
-                // is small, where this one is a full-bleed panel the mark has
-                // to hold its own against rather than sit quietly on.
+            AdditWordmark(size: Self.markSize,
+                          lift: isBlackedOut && settlesMark ? 0 : Self.markLift)
+                // The sign-in screen's size too since 2026-11-12, when it was
+                // made to receive this mark in place (it was 51, larger than
+                // this full-bleed panel's).
                 //
                 // No `.shadow` on it any more, and that is not an oversight:
                 // the mark carries its own contact shadow and its own halo out

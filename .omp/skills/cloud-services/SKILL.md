@@ -1,6 +1,6 @@
 ---
 name: cloud-services
-description: How Addit talks to Google Drive and OneDrive and keeps working when that goes badly — which Google sessions are accepted (the drive-scope gate and the Drive-access card), keeping the session through an offline launch, CloudSession (never reusing a dead connection), resumable Drive uploads, and background transfers (TransferService, ActivityRing, adding tracks from edit mode). READ THIS before editing GoogleAuthService, CloudAuthCoordinator, DriveAccessPrompt, the request or upload code in GoogleDriveService/OneDriveService, TransferService, or AlbumDetailView's sync.
+description: How Addit talks to Google Drive and OneDrive and keeps working when that goes badly — which Google sessions are accepted (the drive-scope gate and the Drive-access card), keeping the session through an offline launch, CloudSession (never reusing a dead connection), resumable Drive uploads, background transfers (TransferService, ActivityRing, adding tracks from edit mode), and removed albums (the sync's gone check, keeping a copy from the phone's downloads). READ THIS before editing GoogleAuthService, CloudAuthCoordinator, DriveAccessPrompt, the request or upload code in GoogleDriveService/OneDriveService, TransferService, AlbumDetailView's sync, or AlbumDetailView+KeepCopy.
 ---
 
 # Cloud services (Addit)
@@ -111,3 +111,79 @@ ellipsis after saving, and in the library once you leave. The rules:
   removes tracks it knew *before* the listing, and reads the store, not just the
   relationship, before inserting, so no track is added twice.
   `Album.addUploadedTrack` checks for the track first for the same reason.
+- **Any album can add from either cloud** (2026-12-10, at the user's ask): edit
+  mode's "Add Tracks" always lists iPhone, Google Drive and OneDrive, with the
+  library selector's 3D marks (`MenuIcon.slabMark`, `provider.menuIcon`). From
+  the album's own drive it's a server-side `copyFile`; from the other, the file
+  comes down through the phone (`downloadFileData`) and goes up into the album's
+  folder (`createFile`, with progress), as a file from the iPhone does.
+  **One that's been played here doesn't come down**: `bytes(of:from:cache:)`
+  takes it off the cache (`AudioCacheService.cachedDownload`, which looks in
+  every account's cache, takes only `<fileId>.<ext>` — never a transcoded
+  sibling — and only at the size the drive reports now, so a part-written or
+  since-replaced copy downloads fresh). A local album's add uses it too.
+  `[AddTracks]` (DEBUG) says which way each file came.
+- **A cloud without a session signs in on the spot, without leaving the
+  library** — `CloudAuthCoordinator.connect(_:)`. Every interactive sign-in
+  ends by making its account active (a library flip), so `connect` pins the
+  viewed account back. Both services register-and-activate as their last step
+  before returning, with no suspension in between, so the flip never draws.
+  Use it, not `signIn*`/`addAccount`, wherever a sign-in is only to *reach* a
+  cloud's files. A Google sign-in without Drive raises the Drive-access card
+  instead; a failure shows "Couldn't Sign In"; a cancel says nothing.
+
+## A removed album keeps what the phone has
+
+Drive lists a folder that's gone — deleted, or no longer shared — as **empty**,
+not as an error. `syncFromDrive` reads an empty listing as "every track was
+deleted upstream", so opening a removed album used to delete every track with
+its download, then sync the cover to none and delete the cached image too.
+That's what a removed album looked like (2026-12-02): no tracks, no cover.
+
+So the sync asks for the folder before it lists anything. Gone is
+`CloudDriveService.isGone(error)` — Drive's 404, Graph's 403/404/410 — or
+`trashed` on Drive's answer. Gone stops the sync with nothing deleted.
+**Offline is never gone**: any other failure carries on as before. Keep
+the gone check ahead of the listing, or the purge comes back.
+
+When at least one track has a download, the page offers to keep them
+(`AlbumDetailView+KeepCopy.swift`): Google Drive, OneDrive or the Local Library;
+for a cloud, which account when it has more than one, then which folder, in
+"Duplicate to…"'s own picker (`ChooseDriveFolderSheet`, Starred included). The
+offer is a centred alert, not an action sheet, by request, and comes up every
+time the album is opened until it's kept or discarded. An alert can't be tapped
+away, so Not Now does that. Keeping is a `.keepCopy` job
+(`TransferService+KeepCopy.swift`):
+
+- **All or nothing.** The downloads are the only copy left. A track that won't
+  upload sends the partial folder to the trash and leaves the album untouched.
+- **The removed album becomes the copy** (`adopt`), instead of a new album
+  being added and the old one deleted. Its page may be on screen, and deleting
+  a model a view shows traps. Becoming the copy also keeps the waveforms, the
+  lengths, the hidden tracks, and its place in the library when the copy stays
+  in that library. The downloads *move* to the new ids (`moveCachedFiles`), so
+  the copy plays offline straight away.
+- **The picker browses the cloud's in-use account**, so a copy for another
+  account switches to it before the picker opens
+  (`switchAccount(thenChooseFolderFor:…)`). The switch rebuilds the screen and
+  the album's page goes with it, so the request waits in
+  `transfers.keepCopyAwaitingFolder` and `ContentView` puts the picker up over
+  the library the copy will land in. A switch that doesn't go through changes
+  nothing: the page comes back and offers again. The in-use account's case
+  stays on the page, as Duplicate to… does.
+- **Read everything up front** (`KeepCopySource`, read when the account is
+  chosen). The audio and artwork caches belong to the active account, and
+  after a switch they answer for the new one. So the job reaches the old files
+  only by paths read before the switch, through the `inAccount:` helpers.
+- A failure is reported on the removed album's page. After an account switch,
+  that page is in the other account's library. The offer holds off while
+  that failure's alert is up.
+
+**Discard Album** (red, in the offer) removes the album the way the library
+does, downloads and cover included. The page pops itself, and only from its
+`onDisappear` posts `.removedAlbumDiscarded`. `LibraryView` then runs its own
+`removeAlbum`, which also drops a sort's undo still holding the album, and only
+once no route in `libraryPath` holds it. Deleting the album while its page is
+still sliding out traps.
+
+Checked by building only. It hasn't been run against a real removed folder.

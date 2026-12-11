@@ -135,6 +135,42 @@ final class CloudAuthCoordinator {
         }
     }
 
+    /// Whether `provider` has a live session, whichever library is on screen:
+    /// the two run in parallel, so a OneDrive library can read Google Drive
+    /// and the other way round.
+    func hasSession(_ provider: AccountProvider) -> Bool {
+        switch provider {
+        case .google: google.isSignedIn
+        case .microsoft: microsoft.isSignedIn
+        }
+    }
+
+    /// Signs in to `provider` to reach its files from where the user is —
+    /// adding tracks from it to an album kept somewhere else — without
+    /// changing the library on screen. Returns whether there's a session now.
+    ///
+    /// Every interactive sign-in ends by making its account the active one
+    /// (it's normally a request to see that library; see `addAccount`), so the
+    /// account being viewed is pinned back straight after. Both services
+    /// register and activate the new account as their last step before
+    /// returning, with no suspension in between, so the flip and the pin land
+    /// in one main-actor turn and nothing ever draws the other library. The
+    /// new account stays that cloud's in-use one, so its library is a tap
+    /// away in the selector afterwards.
+    func connect(_ provider: AccountProvider) async -> Bool {
+        guard !hasSession(provider) else { return true }
+        let viewing = accountManager.activeAccountEmail
+        switch provider {
+        case .google: _ = await google.signIn()
+        case .microsoft: _ = await microsoft.signIn()
+        }
+        if let viewing, viewing != accountManager.activeAccountEmail,
+           accountManager.accounts.contains(where: { $0.email == viewing }) {
+            accountManager.setActiveAccount(email: viewing)
+        }
+        return hasSession(provider)
+    }
+
     /// Switch to an already-registered account of either provider. Only
     /// needed for changing WHICH account backs a provider's library (e.g.
     /// google1 → google2); flipping between libraries goes through the

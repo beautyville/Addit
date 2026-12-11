@@ -83,6 +83,11 @@ struct NowPlayingView: View {
     /// from its scroll position, so an edge you have actually reached shows its
     /// row whole instead of half-faded.
     @State private var queueEdges = ScrollEdgeFade()
+    /// Height of the timestamp line under the scrubber. Measured because it's
+    /// text, so Dynamic Type and the app font both move it; the centered
+    /// waveform uses it to centre itself on the scrubber's waveform rather
+    /// than on the timestamps.
+    @State private var timestampsHeight: CGFloat = 0
     @State private var showVisualizer = false
     /// Live drag offset for the custom two-page pager that flips between
     /// the album cover and the EQ visualizer. Combined with `showVisualizer`
@@ -206,6 +211,22 @@ struct NowPlayingView: View {
     private static let pageIndicatorHeight: CGFloat = 30
     private static let trackInfoHeight: CGFloat = 52
     private static let centeredWaveformHeight: CGFloat = 36
+    /// Gap between the scrubber's waveform and the timestamps under it.
+    private static let scrubberLabelSpacing: CGFloat = 4
+    /// Room under the queue glyph, which is what holds it up off the card's
+    /// bottom edge. The share button reads it too, to stand on the same line.
+    private static let queueButtonBottomInset: CGFloat = 16
+
+    /// How far the centered waveform sits above the middle of its gap. The two
+    /// spacers either side of it are equal, so on its own it centres between
+    /// the *timestamps* and the play button; this lifts it by half of what
+    /// hangs under the scrubber's waveform, which centres it between that
+    /// waveform's bottom and the play button's top. (The play circle's ink
+    /// starts right at its row's top edge — the 60pt glyph overflows its 60pt
+    /// box by exactly its own transparent margin — so that end needs nothing.)
+    private var centeredWaveformLift: CGFloat {
+        (Self.scrubberLabelSpacing + timestampsHeight) / 2
+    }
 
     /// Cover scale at a given point in the morph.
     private func coverScale(_ queue: CGFloat) -> CGFloat {
@@ -310,6 +331,12 @@ struct NowPlayingView: View {
             Spacer(minLength: 16)
 
             centeredWaveform
+                // Moved by padding, not `offset`: this keeps the layout slot
+                // where it was (so nothing above or below moves) while the
+                // waveform, its touch area and its contrast panel's anchor all
+                // go up together, since all of them follow layout.
+                .padding(.bottom, centeredWaveformLift * (1 - queue))
+                .padding(.top, -centeredWaveformLift * (1 - queue))
                 .opacity(Double(1 - queue))
                 .frame(height: Self.centeredWaveformHeight * (1 - queue))
 
@@ -330,14 +357,45 @@ struct NowPlayingView: View {
         .overlayPreferenceValue(ShareSlotAnchorKey.self) { anchors in
             GeometryReader { proxy in
                 if let column = anchors.repeatColumn, let row = anchors.bottomRow {
-                    shareSlot
-                        .frame(width: MiniLayout.shareSize, height: MiniLayout.shareSize)
-                        .position(x: proxy[column].midX, y: proxy[row].midY)
+                    // The slot is exactly the expanded glyph's size, sized by
+                    // a hidden copy of that glyph, and stands on the queue
+                    // glyph's foot (`queueButtonBottomInset` up from the row's
+                    // bottom). Centring it on the row instead put the share
+                    // ~12pt lower than the queue glyph, whose box is padded
+                    // underneath.
+                    //
+                    // Moving the slot, never the glyph inside it: `MorphSlot`
+                    // cross-fades this glyph into the mini one, centred in its
+                    // own box, as both travel. Bottom-aligning the glyph in a
+                    // 30pt box put the two forms ~1.3pt off-centre, and the
+                    // icon visibly hopped through the swap (2026-11-17).
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.uiTitle3)
+                        .hidden()
+                        .frame(width: MiniLayout.shareSize)
+                        .overlay { shareSlot }
+                        // Zero-height and bottom-aligned, so the slot hangs
+                        // upward from the point `position` puts it at.
+                        .frame(height: 0, alignment: .bottom)
+                        .position(
+                            x: proxy[column].midX,
+                            y: proxy[row].maxY - Self.queueButtonBottomInset
+                        )
                 }
             }
             // The overlay spans the whole card; only the button itself may
             // take a touch, or it would swallow the scrubber and transport.
             .allowsHitTesting(true)
+            // Every frame of the morph already places and fades this from
+            // `progress`, so nothing here should animate on its own. It
+            // matters for this slot alone: a `Menu`'s label lives in a UIKit
+            // view, and under the tap-to-expand spring each per-frame move was
+            // re-animated, so the icon lagged and juddered while everything
+            // drawn by SwiftUI flew smoothly. Collapsing by drag carries no
+            // animation, which is why only expanding showed it. It hid while
+            // the share barely moved; standing it on the queue glyph's line
+            // gave it ~12pt of travel (2026-11-17).
+            .transaction { $0.animation = nil }
         }
         // No top padding — the drag indicator brings its own, and the
         // card's top edge is this view's top edge.
@@ -762,7 +820,7 @@ struct NowPlayingView: View {
                         }
                     }
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, Self.queueButtonBottomInset)
             .nowPlayingChrome(progress)
         }
     }
@@ -887,7 +945,7 @@ struct NowPlayingView: View {
     }
 
     private func scrubber(queue: CGFloat) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: Self.scrubberLabelSpacing) {
             MorphSlot(progress: progress, cardSize: cardSize, miniFrame: MiniLayout.scrubber) {
                 FullScrubber(
                     value: playerService.isSeeking ? seekValue : playerService.currentTime,
@@ -922,6 +980,9 @@ struct NowPlayingView: View {
                     .monospacedDigit()
             }
             .nowPlayingChrome(progress)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                timestampsHeight = $0
+            }
         }
         // The waveform and its two timestamps are one visual unit — panelling
         // the bars alone would leave the smallest, faintest text on the screen

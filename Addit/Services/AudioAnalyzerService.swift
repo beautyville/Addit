@@ -49,6 +49,27 @@ final class AudioAnalyzerService {
         }
     }
 
+    /// Drum hits timed to when they're heard, for the playing-track orb —
+    /// listened for only while one is on screen, the way the FFT tap above
+    /// runs only while a meter is. See `AudioTransients`.
+    @ObservationIgnored let transients = AudioTransients()
+    @ObservationIgnored private var transientConsumers: Set<String> = []
+
+    /// Idempotent per id, and safe to call again to retry once the engine is
+    /// producing audio (installing is skipped until it is).
+    func addTransientConsumer(_ id: String) {
+        transientConsumers.insert(id)
+        guard !transients.isInstalled, let playerService else { return }
+        transients.install(on: playerService.engine)
+    }
+
+    func removeTransientConsumer(_ id: String) {
+        transientConsumers.remove(id)
+        if transientConsumers.isEmpty {
+            transients.uninstall()
+        }
+    }
+
     private func installTapIfNeeded() {
         guard !isActive, let playerService else { return }
 

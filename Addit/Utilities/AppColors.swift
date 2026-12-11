@@ -317,10 +317,11 @@ private struct StatusBarBlurStrip: UIViewRepresentable {
 /// triangular noise of about one level, which turns banding into grain too
 /// fine to see.
 final class StatusBarBlurView: UIView {
-    /// Blur radius under the top of the status bar, in points. Strong
-    /// enough to obscure, not just soften: a small radius over the
-    /// backdrop's sampled copy only looks pixelated.
-    private static let maxRadius: CGFloat = 24
+    /// Blur radius under the top of the status bar, in points — the dial
+    /// for how blurry the top edge is. Strong enough to obscure, not just
+    /// soften: a small radius over the backdrop's sampled copy only looks
+    /// pixelated. Was 24; eased to 18 (2026-11-19) for a little less blur.
+    private static let maxRadius: CGFloat = 18
     /// How far down the status bar the blur holds full strength.
     private static let hold: CGFloat = 0.2
     /// How far past the status bar the blur runs before it has thinned out.

@@ -45,22 +45,22 @@ final class ThemeService {
     private let legacyHexKey = "selectedAccentHex"
     private let lightHexKey = "selectedAccentHexLight"
     private let darkHexKey = "selectedAccentHexDark"
-    /// Dark only, for now.
-    ///
-    /// The light and system paths are all still here and still correct —
-    /// `AppearanceMode`, the per-scheme accent hexes, the Settings picker.
-    /// This is the one switch that turns them back on: flip it to `false` and
-    /// the app honours `appearanceMode` again, with nothing else to undo.
-    static let forcesDark = true
 
     /// What the app should actually render as. Everything that sets
     /// `.preferredColorScheme` reads this rather than `appearanceMode`, so
-    /// the override lives in exactly one place.
+    /// any override lives in exactly one place.
+    ///
+    /// The app was pinned to dark until 2026-11-12, with the picker hidden;
+    /// it came back in Developer settings, still starting on Dark.
     var effectiveColorScheme: ColorScheme? {
-        Self.forcesDark ? .dark : appearanceMode.colorScheme
+        appearanceMode.colorScheme
     }
 
-    private let appearanceModeKey = "appearanceMode"
+    /// Not the `"appearanceMode"` the picker wrote before the app was pinned
+    /// to dark: a value left there from back then (System, as often as not)
+    /// would have come back with the picker, where everyone should start on
+    /// Dark.
+    private let appearanceModeKey = "appearance"
     /// What a fresh install starts on, per scheme: charcoal reads as ink on
     /// the light background, white as light on the dark one — so the accent
     /// carries the most contrast it can either way, instead of one hue trying
@@ -105,7 +105,8 @@ final class ThemeService {
     /// Seeded to whatever the app will actually render as, so the very first
     /// frame reads the right per-scheme accent instead of the light one and
     /// then correcting itself.
-    var currentScheme: ColorScheme = ThemeService.forcesDark ? .dark : .light
+    /// System guesses dark, the default, until the root view reports.
+    var currentScheme: ColorScheme = .dark
 
     var appearanceMode: AppearanceMode {
         didSet {
@@ -153,8 +154,9 @@ final class ThemeService {
            let mode = AppearanceMode(rawValue: modeRaw) {
             appearanceMode = mode
         } else {
-            appearanceMode = .system
+            appearanceMode = .dark
         }
+        if appearanceMode == .light { currentScheme = .light }
     }
 
     /// Set the accent color for a specific scheme. Callers in the

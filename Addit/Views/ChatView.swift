@@ -11,7 +11,9 @@ struct ChatView: View {
     @Environment(AudioPlayerService.self) private var playerService
     @Environment(\.dismiss) private var dismiss
     @State private var messages: [DriveComment] = []
-    @State private var messageText = ""
+    /// The message box. Its text can carry song mentions (`@`), so it's a
+    /// model rather than a string — see `ChatComposer`.
+    @State private var composer: ChatComposer
     @State private var isLoading = true
     @State private var isSending = false
     @State private var error: String?
@@ -22,7 +24,11 @@ struct ChatView: View {
     @State private var members: [DrivePermission] = []
     @State private var showAccessSheet = false
     @State private var keyboardHeight: CGFloat = 0
-    @FocusState private var isComposerFocused: Bool
+
+    init(album: Album) {
+        self.album = album
+        _composer = State(initialValue: ChatComposer(folderId: album.googleFolderId))
+    }
 
     private var chatFileId: String? {
         album.additDataFileId
@@ -110,8 +116,16 @@ struct ChatView: View {
 
                 Spacer()
 
-                composerBar
-                    .padding(.bottom, keyboardHeight)
+                VStack(spacing: 8) {
+                    if !mentionTracks.isEmpty {
+                        SongMentionPicker(tracks: mentionTracks) { composer.insertSong($0) }
+                            .padding(.horizontal, 12)
+                            .transition(.opacity.combined(with: .offset(y: 10)))
+                    }
+                    composerBar
+                }
+                .animation(.snappy(duration: 0.2), value: mentionTracks.isEmpty)
+                .padding(.bottom, keyboardHeight)
             }
         }
         .ignoresSafeArea(.keyboard)
@@ -221,13 +235,18 @@ struct ChatView: View {
                     }
 
                     let sorted = sortedMessages
+                    let songNames = Dictionary(
+                        album.tracks.map { ($0.googleFileId, $0.displayName) },
+                        uniquingKeysWith: { first, _ in first }
+                    )
                     ForEach(Array(sorted.enumerated()), id: \.element.id) { index, message in
                         let isMe = message.author.me
                         let previousAuthor = index > 0 ? sorted[index - 1].author.displayName : nil
                         let nextAuthor = index < sorted.count - 1 ? sorted[index + 1].author.displayName : nil
                         let showName = !isMe && message.author.displayName != previousAuthor
                         let showAvatar = !isMe && message.author.displayName != nextAuthor
-                        ChatBubble(message: message, isMe: isMe, showName: showName, showAvatar: showAvatar, showTimestamp: showTimestamps)
+                        ChatBubble(message: message, isMe: isMe, showName: showName, showAvatar: showAvatar, showTimestamp: showTimestamps,
+                                   folderId: album.googleFolderId, songNames: songNames)
                             .id(message.id)
                     }
 
@@ -242,6 +261,9 @@ struct ChatView: View {
                 .offset(x: timestampDragOffset)
             }
             .clipped()
+            // A song mention's link is the song's own (`SongMention`): here it
+            // goes back to the album and plays the song.
+            .environment(\.openURL, OpenURLAction { url in openSong(url) })
             // Chat draws its own static top fade (above); kill the system's
             // adaptive scroll edge effect so it can't flip light/dark over it.
             .scrollEdgeEffectHidden(true, for: .top)
@@ -278,8 +300,8 @@ struct ChatView: View {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
             }
-            .onChange(of: isComposerFocused) {
-                if isComposerFocused {
+            .onChange(of: composer.isFocused) {
+                if composer.isFocused {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         withAnimation {
                             proxy.scrollTo("bottom", anchor: .bottom)
@@ -299,16 +321,43 @@ struct ChatView: View {
 
     // MARK: - Composer
 
-    private var hasText: Bool {
-        !messageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var hasText: Bool { composer.hasContent }
+
+    /// The album's songs an `@` being typed could name, best first: names that
+    /// start with what's typed, then names with a word that does, then the
+    /// rest that contain it — each in the album's order. Empty when there's no
+    /// `@` open, which is what hides the list.
+    private var mentionTracks: [Track] {
+        guard composer.isFocused, let query = composer.mentionQuery else { return [] }
+        let tracks = album.tracks.filter { !$0.isHidden }.sorted { $0.trackNumber < $1.trackNumber }
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        guard !needle.isEmpty else { return tracks }
+        var starts: [Track] = [], words: [Track] = [], within: [Track] = []
+        for track in tracks {
+            let name = track.displayName
+            guard let found = name.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) else { continue }
+            if found.lowerBound == name.startIndex {
+                starts.append(track)
+            } else if !name[name.index(before: found.lowerBound)].isLetter {
+                words.append(track)
+            } else {
+                within.append(track)
+            }
+        }
+        return starts + words + within
     }
 
     private var composerBar: some View {
         HStack(spacing: 8) {
-            TextField("Message", text: $messageText, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...5)
-                .focused($isComposerFocused)
+            ChatComposerField(composer: composer)
+                .overlay(alignment: .leading) {
+                    if composer.wireText.isEmpty {
+                        Text("Message")
+                            .font(.uiBody)
+                            .foregroundStyle(Color(.placeholderText))
+                            .allowsHitTesting(false)
+                    }
+                }
 
             if hasText {
                 Button {
@@ -373,10 +422,10 @@ struct ChatView: View {
     }
 
     private func sendMessage() async {
-        let text = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = composer.wireText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let fileId = chatFileId else { return }
 
-        messageText = ""
+        composer.clear()
         isSending = true
         defer { isSending = false }
 
@@ -385,8 +434,25 @@ struct ChatView: View {
             messages.append(comment)
         } catch {
             // Restore the message on failure so user doesn't lose it
-            messageText = text
+            composer.restore(text)
         }
+    }
+
+    /// A song mention, tapped: back to the album, playing the song — the
+    /// album's own tap on a track (a hidden track plays on its own), and what
+    /// a song link from outside does too. Anything that isn't one of this
+    /// album's songs goes where it would have gone anyway.
+    private func openSong(_ url: URL) -> OpenURLAction.Result {
+        guard let link = AlbumShareLink(url: url),
+              link.folderId == album.googleFolderId,
+              let trackId = link.trackFileId,
+              let track = album.tracks.first(where: { $0.googleFileId == trackId })
+        else { return .systemAction }
+        let queue = album.tracks.filter { !$0.isHidden }.sorted { $0.trackNumber < $1.trackNumber }
+        playerService.playTrack(track, inQueue: track.isHidden ? [track] : queue)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        dismiss()
+        return .handled
     }
 }
 
@@ -398,6 +464,9 @@ private struct ChatBubble: View {
     let showName: Bool
     let showAvatar: Bool
     let showTimestamp: Bool
+    /// The album's folder and its songs' names, for the songs a message names.
+    let folderId: String
+    let songNames: [String: String]
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
@@ -419,7 +488,7 @@ private struct ChatBubble: View {
                         .padding(.leading, 12)
                 }
 
-                Text(message.content)
+                content
                     .font(.uiBody)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -442,6 +511,17 @@ private struct ChatBubble: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    /// The message, with any songs it names drawn as chips.
+    @ViewBuilder
+    private var content: some View {
+        let segments = SongMention.segments(in: message.content, folderId: folderId)
+        if segments.contains(where: { if case .song = $0 { true } else { false } }) {
+            ChatMessageText(segments: segments, songNames: songNames, isMe: isMe)
+        } else {
+            Text(message.content)
+        }
     }
 
     @ViewBuilder

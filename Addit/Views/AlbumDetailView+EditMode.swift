@@ -25,20 +25,6 @@ extension AlbumDetailView {
     /// provider is passed explicitly — see `handleEditDriveFilesAdded`.
     private var editDriveService: any CloudDriveService { driveService }
 
-    /// Clouds the user actually holds an account for, in a stable order — the
-    /// choices a *local* album offers when adding tracks from a cloud.
-    private var editSourceProviders: [AccountProvider] {
-        let owned = Set(authService.accountManager.accounts.map(\.provider))
-        return AccountProvider.allCases.filter(owned.contains)
-    }
-
-    /// Provider name for UI labels ("Google Drive" / "OneDrive").
-    private var cloudLabel: String {
-        album.isOneDrive ? "OneDrive"
-            : album.isLocal ? cloudRouter.activeProvider.displayName
-            : "Google Drive"
-    }
-
     /// Pre-computed disc numbers keyed by TracklistItem.id, so each
     /// disc-marker row can render its label without slicing `editItems`
     /// inside the ForEach body (which interacts badly with `.onMove`
@@ -95,9 +81,13 @@ extension AlbumDetailView {
                 }
                 .buttonStyle(.plain)
             } else {
+                // Styled as `TrackRow`'s number, so it doesn't change on
+                // the way into edit mode.
                 Text("\(editTrackNumbers[track.googleFileId] ?? 0)")
-                    .font(.readout(11))
-                    .foregroundStyle(track.isHidden ? Phosphor.ghost : Phosphor.dim)
+                    .font(.uiCaption)
+                    .foregroundStyle(track.isHidden ? Color.secondary.opacity(0.3) : .secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                     .frame(width: 24)
             }
 
@@ -183,7 +173,7 @@ extension AlbumDetailView {
                 .font(.uiCaption)
                 .foregroundStyle(.tertiary)
                 // Same trailing offset as DiscMarkerRow's durationText, so
-                // the icon's right edge lines up with the duration readout.
+                // the icon's right edge lines up with the disc's time.
                 .padding(.trailing, 7)
                 .contentShape(Rectangle())
         }
@@ -219,7 +209,7 @@ extension AlbumDetailView {
             // Our own popup rather than an `.alert` with a `TextField` in it:
             // an alert's buttons fire for a finger that merely *drags* onto
             // them, so selecting a name and sliding past the field's edge hit
-            // Cancel and lost the edit. See `PromptPopup`.
+            // Cancel and lost the edit. See `PromptSheet`.
             .prompt(
                 editRenameAlertTitle,
                 isPresented: editRenameAlertBinding,
@@ -251,6 +241,14 @@ extension AlbumDetailView {
             } message: {
                 Text(editErrorMessage ?? "")
             }
+            .alert("Couldn't Sign In", isPresented: Binding(
+                get: { editSignInError != nil },
+                set: { if !$0 { editSignInError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(editSignInError ?? "")
+            }
             .fileImporter(
                 isPresented: $showEditDocumentPicker,
                 allowedContentTypes: [.audio],
@@ -260,8 +258,8 @@ extension AlbumDetailView {
             }
             // The chosen cloud *is* the presentation's identity, so the picker
             // can't open without knowing which drive it's reading — the same
-            // shape as "Copy from…" in the library. A cloud album pins this to
-            // its own provider; a local album lets the user pick.
+            // shape as "Copy from…" in the library. Either cloud, for any
+            // album (`addTracks(from:)`).
             .sheet(item: $editDriveSource) { provider in
                 DriveAudioPickerView(
                     targetFolderId: album.googleFolderId,
@@ -418,10 +416,12 @@ extension AlbumDetailView {
     ///
     /// A `plus` inside `GlassRim`'s circle, worn exactly the way `play.fill`
     /// wears it — the ring marks the primary action, and adding is what edit
-    /// mode is for. Plain SF Symbols inside the menu rather than the 3D
-    /// `MenuIcon` ornaments the ellipsis menu uses: the set has no disc-marker
-    /// model, and half a menu of ornaments beside half a menu of flat glyphs
-    /// reads worse than either on its own.
+    /// mode is for. Plain SF Symbols on this menu's own rows: the 3D
+    /// `MenuIcon` set has no disc-marker model, and half a menu of ornaments
+    /// beside half a menu of flat glyphs reads worse than either on its own.
+    /// The sources under "Add Tracks" are a menu of their own, and every one
+    /// of them has its mark — the library selector's solid ones — so that
+    /// menu wears them (2026-12-10, at the user's ask).
     var editAddMenu: some View {
         Group {
             // Never a spinner: adding runs in the background and fills the
@@ -438,25 +438,20 @@ extension AlbumDetailView {
                         Button {
                             showEditDocumentPicker = true
                         } label: {
-                            Label("From iPhone", systemImage: "iphone")
+                            MenuIcon.slabMark.label("From iPhone", fallback: "iphone")
                         }
-                        // A cloud album can only take files from its own drive,
-                        // so there's nothing to choose. A local album can pull
-                        // from either — and used to silently use whichever
-                        // account was active, with no way to reach the other.
-                        if let albumProvider = album.storageSource.provider {
+                        // Both clouds, always — whichever one this album is
+                        // kept in, and signed in or not (2026-12-10, at the
+                        // user's ask). It was its own drive only for a cloud
+                        // album, and only clouds with an account for a local
+                        // one. A cloud without a session signs in first,
+                        // staying in this library; files from the other cloud
+                        // come down through the phone and go up into this one.
+                        ForEach(AccountProvider.allCases) { provider in
                             Button {
-                                editDriveSource = albumProvider
+                                addTracks(from: provider)
                             } label: {
-                                Label("From \(cloudLabel)", systemImage: "cloud")
-                            }
-                        } else {
-                            ForEach(editSourceProviders) { provider in
-                                Button {
-                                    editDriveSource = provider
-                                } label: {
-                                    Label("From \(provider.displayName)", systemImage: "cloud")
-                                }
+                                provider.menuIcon.label("From \(provider.displayName)", fallback: "cloud")
                             }
                         }
                     } label: {
@@ -1016,7 +1011,7 @@ extension AlbumDetailView {
                 name: url.lastPathComponent,
                 bytes: Self.fileSize(of: url)
             ) { progress in
-                let data = try await Self.readPickedFile(url)
+                let data = try await Self.readFile(url)
                 let item = try await service.createFile(
                     name: url.lastPathComponent,
                     mimeType: mimeType,
@@ -1078,9 +1073,10 @@ extension AlbumDetailView {
         return Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
 
-    /// Reads a file the picker handed over, off the main thread — a big one
-    /// read inline stalls every frame until it's in memory.
-    private static func readPickedFile(_ url: URL) async throws -> Data {
+    /// Reads a file off the main thread — one the picker handed over, or a
+    /// cached download — since a big one read inline stalls every frame until
+    /// it's in memory.
+    private static func readFile(_ url: URL) async throws -> Data {
         try await Task.detached(priority: .userInitiated) {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -1088,14 +1084,43 @@ extension AlbumDetailView {
         }.value
     }
 
-    /// `provider` is the cloud the files were *browsed* from, which for a local
-    /// album is whichever one the user picked — not necessarily the active
-    /// account. Reading through `editDriveService` here would download the
-    /// picked IDs from the wrong drive.
+    /// Opens the picker on `provider`'s files — signing in to it first when
+    /// there's no session for it, without leaving this library
+    /// (`CloudAuthCoordinator.connect`). A cancelled sign-in just ends here.
+    private func addTracks(from provider: AccountProvider) {
+        guard !authService.hasSession(provider) else {
+            editDriveSource = provider
+            return
+        }
+        Task {
+            guard await authService.connect(provider) else {
+                // A Google account without Drive raises its own card
+                // (`DriveAccessPrompt`); anything else that went wrong is said
+                // here. A cancel leaves no error, and nothing to say.
+                if authService.driveAccessRequest == nil, let message = authService.signInError {
+                    editSignInError = message
+                }
+                return
+            }
+            // The sign-in's own sheet is still leaving; a sheet asked for
+            // while it does doesn't come up.
+            try? await Task.sleep(for: .milliseconds(400))
+            editDriveSource = provider
+        }
+    }
+
+    /// `provider` is the cloud the files were *browsed* from — either one, for
+    /// any album. Reading through `editDriveService` here would download the
+    /// picked IDs from the album's drive, which may not be the one browsed.
     ///
-    /// A background job like an upload, for the same reasons; the ring moves a
-    /// file at a time, since neither a server-side copy nor a download here
-    /// reports its bytes.
+    /// A background job like an upload, for the same reasons. From the album's
+    /// own drive it's a server-side copy; from the other, a download to the
+    /// phone and an upload into the album's folder, as a file from the iPhone
+    /// goes up — the ring follows the upload. A local album's is the download
+    /// alone. Either way a file that's been played here isn't downloaded
+    /// again: it comes off the phone's cache (`bytes(of:from:cache:)`).
+    /// Neither a copy nor a download reports its bytes, so those move the ring
+    /// a file at a time.
     private func handleEditDriveFilesAdded(
         _ files: [DriveItem], from provider: AccountProvider
     ) async {
@@ -1103,12 +1128,14 @@ extension AlbumDetailView {
         let context = modelContext
         let sourceService = cloudRouter.service(for: provider.storageSource)
         let targetService = editDriveService
+        let cache = cacheService
+        let crossesClouds = !album.isLocal && provider.storageSource != album.storageSource
 
         let pending = files.map { file in
-            TransferService.PendingTrack(name: file.name, bytes: 0) { _ in
+            TransferService.PendingTrack(name: file.name, bytes: crossesClouds ? file.fileSizeBytes ?? 0 : 0) { progress in
                 if album.isLocal {
-                    // Download from the cloud and save locally
-                    let data = try await sourceService.downloadFileData(fileId: file.id)
+                    // Bring it down (or off the cache) and save it locally
+                    let data = try await Self.bytes(of: file, from: sourceService, cache: cache)
                     let albumId = album.googleFolderId.replacingOccurrences(of: "local_", with: "")
                     let fm = FileManager.default
                     let albumDir = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -1132,6 +1159,16 @@ extension AlbumDetailView {
                     album.trackCount += 1
                     try? context.save()
                     return track
+                } else if crossesClouds {
+                    let data = try await Self.bytes(of: file, from: sourceService, cache: cache)
+                    let item = try await targetService.createFile(
+                        name: file.name,
+                        mimeType: file.mimeType,
+                        inFolder: album.googleFolderId,
+                        data: data,
+                        onProgress: progress
+                    )
+                    return album.addUploadedTrack(item, bytes: Int64(data.count), context: context)
                 } else {
                     let copiedItem = try await targetService.copyFile(
                         fileId: file.id,
@@ -1142,6 +1179,26 @@ extension AlbumDetailView {
             }
         }
         transfers.addTracks(pending, to: album)
+    }
+
+    /// `file`'s bytes, for an add that brings it through the phone: off the
+    /// phone when it's been played here (`AudioCacheService.cachedDownload`),
+    /// from its drive otherwise. A cached copy that won't read is no reason to
+    /// fail the add — it's downloaded instead.
+    private static func bytes(
+        of file: DriveItem, from service: any CloudDriveService, cache: AudioCacheService
+    ) async throws -> Data {
+        if let cached = cache.cachedDownload(of: file.id, expectedSize: file.fileSizeBytes),
+           let data = try? await readFile(cached) {
+            #if DEBUG
+            print("[AddTracks] \(file.name): from the cache, \(data.count) bytes, no download")
+            #endif
+            return data
+        }
+        #if DEBUG
+        print("[AddTracks] \(file.name): not on the phone, downloading")
+        #endif
+        return try await service.downloadFileData(fileId: file.id)
     }
 
     private func mimeTypeForExtension(_ ext: String) -> String {

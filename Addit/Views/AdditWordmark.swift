@@ -23,7 +23,7 @@ import SwiftUI
 /// distance fields instead is what lets them be extruded into an actual solid
 /// and raymarched, so the extrusion's walls are surfaces that catch the room
 /// rather than a fan of darker duplicates.
-struct AdditWordmark: View {
+struct AdditWordmark: View, Animatable {
     /// Cap height of the letters, in points. Everything else is derived from
     /// it, so the mark scales as one object.
     var size: CGFloat = 34
@@ -34,7 +34,15 @@ struct AdditWordmark: View {
     /// Scales the palette and the halo together. Not a brightness control in
     /// any useful sense — the surface is a measurement, so there is nothing to
     /// light harder; this only decides how hot the display is driven.
+    ///
+    /// Animatable, so the splash can let it down to the sign-in screen's as
+    /// its field fades, and hand over a mark that's already the same.
     var lift: Double = 0
+
+    var animatableData: Double {
+        get { lift }
+        set { lift = newValue }
+    }
 
     /// The shader's canvas, in cap heights — `kViewUnits` in `Wordmark.metal`,
     /// and it has to match. Wider and taller than the letters because the halo
@@ -60,11 +68,14 @@ struct AdditWordmark: View {
     /// it — the motion is continuous and unbounded, so there's no keyframe pair
     /// to animate between, just elapsed time.
     ///
-    /// Measured from here rather than the reference date for the precision
-    /// reason spelled out in `DiscoHouse`: that's ~7.7e8, and the `float` the
-    /// shader receives carries about seven significant digits, so the
-    /// fractional part would quantise to steps coarser than a frame.
-    @State private var start = Date()
+    /// One clock for every mark, not one per view: the launch hands its mark
+    /// to the sign-in screen's in place, and two marks pulsing from different
+    /// starts would visibly jump at the swap. Taken the first time any mark
+    /// draws, rather than the reference date, for the precision reason spelled
+    /// out in `DiscoHouse`: that's ~7.7e8, and the `float` the shader receives
+    /// carries about seven significant digits, so the fractional part would
+    /// quantise to steps coarser than a frame.
+    private static let start = Date()
 
     var body: some View {
         let canvas = CGSize(width: size * Self.canvasUnits.width,
@@ -85,7 +96,7 @@ struct AdditWordmark: View {
                 mark(canvas: canvas, time: Self.heldFrame)
             } else {
                 TimelineView(.sixtyHertz) { timeline in
-                    mark(canvas: canvas, time: timeline.date.timeIntervalSince(start))
+                    mark(canvas: canvas, time: timeline.date.timeIntervalSince(Self.start))
                 }
             }
         }

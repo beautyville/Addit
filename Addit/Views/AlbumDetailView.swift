@@ -32,9 +32,31 @@ struct AlbumDetailView: View {
     @State private var isSyncing = true
     @State var cachedTrackIds: Set<String> = []
     @State private var syncError: String?
+    /// The sync found this album's folder gone — deleted, or no longer shared
+    /// — and stopped short of everything it would otherwise have deleted.
+    /// See `AlbumDetailView+KeepCopy.swift`.
+    @State var folderGone = false
+    /// The offer to keep a removed album's saved tracks as the user's own.
+    @State var showKeepCopyOffer = false
+    /// The offer comes up by itself once a visit; after that it's the button
+    /// on the page's note.
+    @State var hasOfferedKeepCopy = false
+    /// The cloud whose accounts are offered as the copy's home, when there's
+    /// more than one to choose from.
+    @State var keepCopyProvider: AccountProvider?
+    /// The copy's account is its cloud's in-use one, and the folder picker is
+    /// up to say where in it the copy goes.
+    @State var keepCopyFolderRequest: KeepCopyFolderRequest?
+    /// The removed album was discarded from its offer: the library removes it
+    /// once this page has finished leaving.
+    @State var discardsOnLeaving = false
     @State private var showAccessSheet = false
     @State private var navigateToChat = false
     @State var albumImage: UIImage?
+    /// The playing-track globe's core colours, from this cover's two
+    /// (`CoverColor.palette`); `nil` — the orb's own — until it's read, or
+    /// for a cover with no colour in it.
+    @State private var orbColors: PlasmaOrbColors?
     /// What the bar shows of the scroll: the cover, as a way back to the top,
     /// once the header's play and shuffle have gone under the bar. An object
     /// this view never reads, so the flag flipping mid-scroll re-runs only
@@ -140,6 +162,9 @@ struct AlbumDetailView: View {
     /// picker; the value travels with it so the download reads the same drive
     /// that was browsed.
     @State var editDriveSource: AccountProvider?
+    /// Why signing in to a cloud to add tracks from it didn't work (not a
+    /// cancel, which says nothing).
+    @State var editSignInError: String?
 
     /// What the rename popup is editing — album title, artist, description,
     /// or one track.
@@ -157,7 +182,7 @@ struct AlbumDetailView: View {
 
         /// The description is prose and wants room and newlines; a name is one
         /// line. This also decides whether the popup opens with its text
-        /// pre-selected — see `PromptPopup`.
+        /// pre-selected — see `PromptSheet`.
         var isMultiline: Bool {
             if case .description = self { return true }
             return false
@@ -998,11 +1023,11 @@ struct AlbumDetailView: View {
             if albumDurationSeconds > 0 {
                 HStack {
                     Spacer()
-                    // Display layer (Phosphor): the album total is a readout.
+                    // Styled as the disc times (Phosphor readouts until
+                    // 2026-12-04, at the user's ask).
                     Text(formattedAlbumDuration)
-                        .font(.readout(11))
-                        .foregroundStyle(Phosphor.dim)
-                        .phosphorGlow(intensity: 0.4)
+                        .font(.uiCaption)
+                        .foregroundStyle(.secondary)
                 }
                 // Trailing inset = TrackRow's 8pt row inset + the
                 // ~7pt gap between the "…" glyph's right edge and
@@ -1154,7 +1179,8 @@ struct AlbumDetailView: View {
             // Absent for a local album — nothing on the other end to point at.
             onShareLink: AlbumShareLink(track: track, in: album) == nil ? nil : {
                 offerShareLink(track: track)
-            }
+            },
+            orbColors: orbColors
         )
         .listRowInsets(EdgeInsets(top: 3, leading: Self.trackRowLeadingInset, bottom: 3, trailing: Self.trackRowTrailingInset))
         .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] - Self.separatorTrailingPull }
@@ -1219,7 +1245,7 @@ struct AlbumDetailView: View {
     /// there is none. No network, no file I/O — a fetch and a name match —
     /// so this is cheap enough to run from `onAppear` and land in the first
     /// frame, which is the whole point of caching the tracklist.
-    private func seedDisplayItems() {
+    func seedDisplayItems() {
         let allTracks = fetchAllTracks()
         if !album.cachedTracklist.isEmpty {
             buildDisplayItems(from: AdditMetadata(tracklist: album.cachedTracklist), tracks: allTracks)
@@ -1388,7 +1414,9 @@ struct AlbumDetailView: View {
                     tracksSection
                 }
 
-                if let syncError {
+                if folderGone {
+                    removedAlbumSection
+                } else if let syncError {
                     Section {
                         Label(syncError, systemImage: "exclamationmark.triangle")
                             .font(.uiCaption)
@@ -1559,7 +1587,7 @@ struct AlbumDetailView: View {
     private var presentationLayer: some View {
         // Edit-mode presentations belong to the screen, not to the header row
         // they used to hang off — see `editModePresentations`.
-        editModePresentations(chromeLayer)
+        keepCopyPresentations(editModePresentations(chromeLayer))
         // Above the page, so the card can sit over the cover and the tracklist
         // both, and so the layer that holds the screen still covers all of it.
         .overlayPreferenceValue(TitleBoundsKey.self) { anchor in
@@ -1620,13 +1648,13 @@ struct AlbumDetailView: View {
         }
         // Read off the transfer service, not the page: an add that fails
         // after you've left the album is still waiting here when you're back.
-        .alert("Couldn't Add Tracks", isPresented: Binding(
+        .alert(transfers.failures[album.googleFolderId]?.title ?? "", isPresented: Binding(
             get: { transfers.failures[album.googleFolderId] != nil },
             set: { if !$0 { transfers.failures[album.googleFolderId] = nil } }
         )) {
             Button("OK") { transfers.failures[album.googleFolderId] = nil }
         } message: {
-            Text(transfers.failures[album.googleFolderId] ?? "")
+            Text(transfers.failures[album.googleFolderId]?.message ?? "")
         }
         .navigationDestination(isPresented: $navigateToChat) {
             ChatView(album: album)
@@ -1825,6 +1853,10 @@ struct AlbumDetailView: View {
             }
             refreshCoverAccent()
         }
+        // Whenever the cover lands or changes — cached on appear, or resolved
+        // later — and off the main thread: the page's first frame has no
+        // slack for even a 32×32 pass.
+        .task(id: albumImage.map(ObjectIdentifier.init)) { await readOrbColors() }
         .onChange(of: colorScheme) { _, _ in refreshCoverTint() }
         // Reserve what the mini player actually occupies, so scrolling to the
         // end puts the last track — or the album total under it — above the
@@ -1855,6 +1887,19 @@ struct AlbumDetailView: View {
         guard Self.usesCoverWash else { return }
         coverAccent = albumImage.flatMap(CoverColor.accent(from:))
         refreshCoverTint()
+    }
+
+    /// The globe's core colours from the cover on screen. Unlike the wash
+    /// above, always read: the core is the cover's colour whenever this album
+    /// plays.
+    private func readOrbColors() async {
+        guard let image = albumImage else {
+            orbColors = nil
+            return
+        }
+        let palette = await Task.detached(priority: .utility) { CoverColor.palette(from: image) }.value
+        guard !Task.isCancelled else { return }
+        orbColors = palette.map { PlasmaOrbColors(primary: $0.primary, secondary: $0.secondary) }
     }
 
     /// The extracted colour outlives a scheme flip; only the wash derived from
@@ -1970,7 +2015,7 @@ struct AlbumDetailView: View {
         return lengths
     }
 
-    private func refreshCachedState() {
+    func refreshCachedState() {
         cachedTrackIds = Set(
             album.tracks
                 .filter { cacheService.cachedFileURL(for: $0) != nil }
@@ -2015,8 +2060,30 @@ struct AlbumDetailView: View {
         }
 
         do {
+            // Is the folder still there? Asked before anything else, because a
+            // folder that's gone doesn't fail the listing below on Drive — it
+            // lists as empty — and an empty listing deletes every track along
+            // with its download, then the cover syncs to none and takes the
+            // cached image too. A removed album keeps what the phone has of it
+            // instead (`AlbumDetailView+KeepCopy.swift`). Offline isn't gone:
+            // a failure that says nothing either way carries on as before.
+            let folderInfo: DriveItem?
+            do {
+                folderInfo = try await driveService.getFileMetadata(fileId: album.googleFolderId)
+            } catch let error where driveService.isGone(error) {
+                albumFolderIsGone()
+                return
+            } catch {
+                folderInfo = nil
+            }
+            if folderInfo?.trashed == true {
+                albumFolderIsGone()
+                return
+            }
+
             // Refresh folder name and permissions from Drive
-            if let folderInfo = try? await driveService.getFileMetadata(fileId: album.googleFolderId) {
+            if let folderInfo {
+                folderGone = false
                 album.name = folderInfo.name
                 album.canEdit = folderInfo.canEdit
                 album.isFolderOwner = folderInfo.ownedByMe ?? false

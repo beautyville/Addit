@@ -13,10 +13,14 @@ and the specific way around it.
 
 The grid is Cosmos's, measured off a screenshot of it (2026-09-30): 12pt
 margins, column gaps and bare-row gaps (`gridGutter`) around 183pt tiles on a
-402pt phone, and a continuous 3¼pt corner (`AlbumArtworkThumbnail
-.defaultCornerRadius`) that every cover in the library shares — grid, list,
-open folder, the card in hand — with folder tiles matching and their minis
-scaled from it.
+402pt phone. The corner (`AlbumArtworkThumbnail.defaultCornerRadius`) is on
+trial since 2026-11-12 at the album page's own 12pt — the same points, not the
+same proportion, so the library's covers read rounder (the user's "a little
+more rounded", tried absolute first); it was Cosmos's continuous 3¼pt. Every
+cover in the library shares it — grid, open folder, canvas, the card in hand,
+folder tiles and their minis — except a list row's 48pt cover and the minis on
+a row's folder tile, which keep 3¼pt (`rowCornerRadius`, picked by
+`cornerRadius(forTile:)`): 12pt there is a quarter of the side.
 
 Covers wear a still hairline, `AlbumArtworkThumbnail.edge` — `GlassRim`'s own
 base line (white at 12%). It started at 8% and went up on 2026-10-02 at the
@@ -47,6 +51,51 @@ come down named", below. A step is
 `stepTravel` of scroll (0.35 of a bare row; a screenful's run of five ≈ 1.75
 rows), and none of it is timed, so it follows the finger. The opening hide
 (second row, then first) is just the first run, two rows long.
+That is **Recall**. **Unveil** is its mirror, picked in Settings > Developer >
+Library Scroll (`LibraryLabelEffect`, stored under `libraryLabelEffect`;
+2026-11-17, for trying the two side by side): scrolling down gives labels and
+scrolling up takes them. The effect rides in `LibraryLabelState`, so the cards
+and the arrange geometry's copy can't disagree; rows past the run take
+`pastRun` (bare under Recall, the run's target under Unveil, so rows scrolled
+on from below arrive named), and `settleAbove` (was `growAbove`) moves the rows
+coming down from the top toward the run's target under the bars, either way.
+Unveil rests as a hide that hasn't started: the same top two named, rows past
+bare, and the first scroll down is a turn. **Unveil's top two rows are named
+for good** (`LibraryLabelState.alwaysNamed`; 2026-12-10, at the user's ask:
+"just make it so the top 2 rows always stay unveiled"). Scrolling up is what
+takes its names, so scrolled down and back the top came back bare, and the
+only way to name it was to scroll down, which takes those rows off the
+screen. They're no run's — above every run from the start, in `above` at 1 —
+so a run starts below them (`run(onScreenIn:)`) and `settleAbove` stops short
+of them. Recall has none (`alwaysNamed` is 0), and the harness walks (long,
+near the top, held-down wiggle, fling, half turns) give Recall the same
+digests with and without it. History: the pin was first built on 2026-12-04,
+and within the hour the user swapped it for a **fall** ("delayed, and then
+they fall down in a chained fashion"): idle at the top for 0.5 s, the top
+two labels opened one after the other on a 60 Hz `CADisplayLink`, 0.2 s
+each, chained 0.1 s apart, taking the rows under them down. It was the one
+time labels moved without a scroll by hand. On 2026-12-10 the user asked for
+the pin back in place of it, and the fall's code (`wantsFall`, `fallStart`,
+`falling`, `FallClock`, `cameToRest`) went with it. It was never committed,
+so git doesn't have it. Switching rebuilds the grid
+(`.id(labelEffect)`) so it starts at rest. Two things Unveil needed that
+Recall didn't (2026-11-17, "pretty fucked and choppy" on the phone):
+**its steps are taken up by the scroll view too.** Every label Unveil's run
+moves pushes the rows below it *against* the scroll, so uncompensated the
+rows under a step fell to 0.12 of the finger's pace at the ease's steepest
+and caught up after, row after row. `state` now moves the scroll by what the
+run's rows changed (same in-frame `contentOffset` move as `settleAbove`),
+so the rows under the step keep the finger's pace and the ones over it run
+ahead (1–1.88×, Recall's figures). Never past the top; a row that went off
+the top mid-step took its step back (`settleExits`), so the move leaves it
+out too. **And a turn keeps rows past the old run.** `run(onScreenIn:)`
+moved only the old run's own rows into `above`; under Recall the rows past
+it are bare so that lost nothing, but under Unveil they came on named and
+went bare at the turn — a label gone at once under the bars and the screen
+jumping ~40pt every time the scroll turned up after a long way down. A
+snippet walk (RunCodeSnippet on `LibraryLabelReveal.swift`, slow strokes and
+flicks, every row below the bars' Δy over the hand's) is how both showed
+and how to check them again: no row slower than the finger, both effects.
 `LibraryLabelLine` (`LibraryLabelReveal.swift`) is the one definition:
 
 - **One function, two readers.** The cards draw from it (through
@@ -130,7 +179,7 @@ rows), and none of it is timed, so it follows the finger. The opening hide
   nothing on screen is placed by them.
 - **Rows above the run come down named.** Revealing by hand, each row above
   the run that the grid has laid out and isn't named grows its label a step's
-  worth of scroll (`growAbove`: a whole label in `stepTravel`), and the scroll
+  worth of scroll (`settleAbove`: a whole label in `stepTravel`), and the scroll
   view is moved by however much it grew, so every row below it stays where it
   is on screen and only the growing row moves, a little behind the scroll,
   under the bars. A row coming on at the top edge is named well before it's
@@ -164,8 +213,8 @@ rows), and none of it is timed, so it follows the finger. The opening hide
   the top; `bottomRow` and `target` once a run. Same trap as
   `ScrollOffsetBox`.
 - **The reveal lives exactly as long as its scroll view** (`@State` in
-  `LibraryLabelRevealHost`): a rebuilt grid (library switch, list → grid)
-  starts at rest, and a push/pop keeps it. The arranger keeps its own
+  `LibraryLabelRevealHost`): a rebuilt grid (library switch, list → grid,
+  each change to the search) starts at rest, and a push/pop keeps it. The arranger keeps its own
   unobserved copy (`grid.labels`), because `LibraryView.body` asks where a
   folder's tile is and must never depend on the scroll; auto-scroll bumps its
   `scrolled` alongside `grid.origin` (and moves no labels, as above).
@@ -212,6 +261,16 @@ rows), and none of it is timed, so it follows the finger. The opening hide
   above the grid, which stopped at its edge. The grid's label host and
   scrolls read the scroll view's insets, so a bar coming or going at either
   edge is never a scroll by hand to them.
+- **Every search is a grid of its own** (`GridIdentity.query`; the list's
+  `ListIdentity` the same), so its matches start from the first, at rest,
+  top rows named. On the library's grid they came in at the library's
+  offset: the content shrank under it, the scroll view pulled back only to
+  its new end — the last two rows where the top two rest (`gridRunway`) —
+  and the matches before those were above the screen, nameless if the scroll
+  down had put labels away. Reported as "deat" finding nothing, now and then
+  (2026-12-03); seen on the iOS 26.5 sim as only the last two rows of
+  matches. The canvas is left alone: a few matches make a disc smaller than
+  the screen, which sits in its middle.
 - **Hidden labels are clipped, not removed.** `.contentShape(Rectangle())` stops
   one catching taps below its cover, and cards name themselves for VoiceOver
   (`accessibilityLabel` + `.contentShape(.accessibility, …)`), since the text is
@@ -255,6 +314,54 @@ launch --console --terminate-existing` streams it (it's how the
 `containerSize` mistake was found). During a fling, the
 first layout pass of a frame still has the previous frame's labels; SwiftUI
 lays out again at the same offset before drawing.
+
+## Switching libraries slides like opening an album
+
+Google Drive, OneDrive and Local sit left to right in a ring
+(`LibraryView.libraryRing`): moving right (Google → OneDrive → Local → round
+to Google) slides as a push does, the new library entering from the right;
+moving left slides as a pop (user's ask, 2026-11-19). Every switch the user
+makes goes through `showLibrary(_:)`; the self-heal in `onAppear` and the
+sign-out fallback just change, unanimated.
+
+It's `PageSlider` (`FlatSlideNavigation.swift`), not a SwiftUI transition.
+Only the albums move — the scroll view they're in (grid, list, canvas or
+empty state, each a UIKit scroll view under SwiftUI). The dock, the bar's
+blur and the background hold still, as the nav bar does in a push (user's
+ask, same day). The outgoing scroll view is snapshotted, the source
+changes, and the still and the new scroll view cross with
+`FlatSlideAnimator`'s own duration and curve. Not two live grids keyed on
+the source — the arranger's `gridScrollView`/`gridViewport`/labels and the
+scroll offset box are single, and a departing grid kept writing to them. The
+grid's identity includes the library (`GridIdentity`), as it does the label
+effect, and the list is keyed on it too: another library arrives at its top,
+like an opened page. The canvas keeps its pan.
+
+Wiring: `.pageSlider(Self.pageSlider)` on the page (finds it to photograph),
+and `.slideArrival(Self.pageSlider, key: currentSource)` *inside* each
+layout's scroll content — the grid's VStack, the empty state, every list
+row, every canvas tile. A new layout added to the library needs one too, or
+switching into it just swaps.
+
+Traps it took recorded sim runs to find (the first deploy was a no-op):
+- `AdditApp` keyed `ContentView` on the *active* account's email, so every
+  Google ↔ OneDrive flip rebuilt the whole screen and the slide moved a page
+  that was thrown away. It's keyed on each cloud's in-use account now
+  (`inUseAccounts`): flips are live, as this view was already written for;
+  a different account of the same cloud still rebuilds, and then there's no
+  slide.
+- Markers land inside SwiftUI's update, where `UIView.areAnimationsEnabled`
+  is false: an animator started there jumps to its end. The start transform
+  is set there; the motion starts on the next run-loop turn.
+- Which scroll view is new must be *told* (the marker's enclosing scroll
+  view), not measured: when the layout changes (empty state → grid), the
+  new scroll view isn't laid out yet at that moment and the old one, about
+  to be removed, is still the biggest. The still is re-homed beside the new
+  one, since the old one's container goes too.
+- Verifying: synthesized taps don't open the glass library menu in the sim.
+  A temporary DEBUG hook posting the switches, a log of the presentation
+  layer's `tx` 80 ms in, `simctl io recordVideo`, and tiling frames *by
+  time* (`-ss`/`fps=`; VFR frame numbers aren't in order) showed it.
 
 ## The canvas
 
@@ -377,7 +484,7 @@ sets its albums loose in the folder's slot, in its order, and deletes it.
 **A folder's tile is its four covers and nothing else** (`FolderTile`): no
 plate, no rim. The 2×2 reaches the tile's edges, a small gap between, so the
 four together have a cover's outline (plate removed 2026-10-12 at the user's
-ask). The minis round at the covers' own 3¼pt, not scaled down with them. The
+ask). The minis round at the covers' own corner, not scaled down with them. The
 open folder has no plate either — no fill, hairline or glass rim; its shape is
 only the clip that grows the panel out of the tile. With no plate to sit on, the
 open panel is laid out by the library's own `gridLayout(for:)` at the screen's
@@ -471,9 +578,12 @@ reads red — and lays out in 2D: rows are hue bands, pink at the top down to
 red (reversed from red-first on 2026-10-01, at the user's ask), each row
 lightest→darkest, neutrals then no-art after the spectrum, folders pinned first.
 `tools/colorsortpreview` compiles the shipping file against synthetic covers;
-check a change there. Its undo (`ColorSortUndo`) is one level and dies the
-moment anything else moves — restoring after a hand-made move would silently
-revert that move too.
+check a change there. Sort by Artist and Sort by Title (`AlphabeticalSort.swift`;
+artist passes over a leading "The", missing names last) sit beside it in the
+arrange ellipsis and pour A–Z into the grid in reading order, folders still
+pinned first. All three share `applySort` and its undo (`SortUndo`), which is
+one level and dies the moment anything else moves — restoring after a
+hand-made move would silently revert that move too.
 
 ## Covers are fetched at the size they're drawn
 
