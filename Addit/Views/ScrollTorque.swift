@@ -111,10 +111,11 @@ struct ScrollTorque<Content: View>: View {
 final class ScrollOffsetBox {
     var value: CGFloat = 0
     /// `value` with the content scrolled to the top: minus the top inset, not
-    /// zero, since a scroll view under a bar starts at `-inset`. The orb and
-    /// the brand marks have no home position and ignore it; the tracking
-    /// eyeball does, or it starts turned well away from you (about 90° on a
-    /// phone, 2026-10-07). Changes with layout, not with scrolling.
+    /// zero, since a scroll view under a bar starts at `-inset`. The orb has
+    /// no home position and ignores it; the tracking eyeball and the brand
+    /// marks turn from `scrolled`, or they start turned well away from you
+    /// (the eye about 90° on a phone, 2026-10-07; the marks ~30°, 2026-11-12).
+    /// Changes with layout, not with scrolling.
     var top: CGFloat = 0
 
     /// How far the content is scrolled down from the top.

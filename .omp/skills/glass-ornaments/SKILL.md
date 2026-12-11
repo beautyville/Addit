@@ -11,11 +11,24 @@ object. These are the rules that keep them a set and keep them cheap.
 ## Raymarched glass
 
 **Raymarched glass** (`Shaders/`, auto-added by the synchronized file group):
-`PlasmaOrb.metal` (toolbar bauble) and `GlassLogo.metal` (the three library
-marks) share the lighting rig in `GlassRoom.h` — keep the room, film and tone
-map there so the ornaments stay a set. Scroll-driven motion is shared too:
+`PlasmaOrb.metal` (toolbar bauble) and `GlassLogo.metal`'s local-storage slab
+share the lighting rig in `GlassRoom.h` — keep the room, film and tone map
+there so the ornaments stay a set. `GlassLogo.metal`'s **brand marks** are the
+other deliberate exception (2026-11-11, replacing the app's approximations at
+the user's ask): Google Drive's and OneDrive's own logo files made solid — the
+same solids as hollowpoint.tv/addit's Fig. 4 — as half-clear plastic painted
+with the files' gradients, under a camera-fixed room and no tone map, because
+square on they must be the logo's exact outline and colours. Their outlines
+and paint are generated (`GlassLogoData.h`, by `tools/glasslogo/bake.py`;
+never hand-edit), and `tools/glasslogo/check.sh` checks them head-on against
+the files — run it after touching either. A live `colorEffect` gets
+`position`/`size` in points, so anything sampled per pixel needs the display
+scale passed in. Scroll-driven motion is shared too:
 `ScrollTorque` owns the velocity-derived twist, each view derives its own
-orientation from the offset. Brand marks *rock*, they don't spin —
+orientation from the offset. Brand marks *rock*, they don't spin, and rest
+square on at the top of the content: they turn from `ScrollOffsetBox.scrolled`
+with both sines through zero there (2026-11-12; from `value` they started ~30°
+turned and ~8° tipped) —
 `AccessIcons.metal` (globe / hazard plate / chrome chain, on the Access sheet)
 follows that too, the turning globe being the deliberate exception.
 `Eyeball.metal` (the tracking button, `EyeOrnament`) is the deliberate

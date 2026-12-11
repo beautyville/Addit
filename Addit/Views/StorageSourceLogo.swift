@@ -1,23 +1,29 @@
 import SwiftUI
 
-/// Compact brand mark for a storage source, as a solid piece of glass — the
-/// library selector's collapsed label shows this instead of a text title.
+/// Compact brand mark for a storage source, as a solid — the library
+/// selector's collapsed label shows this instead of a text title.
 ///
-/// The mark itself is `GlassLogo.metal`; this view only decides how it is
-/// turned and how much room it takes up. Face-on it is the flat logo, so the
-/// selector still reads at a glance; the scroll turns it far enough to show
-/// that it has a back, and no further.
+/// The mark itself is `GlassLogo.metal`: Google Drive's and OneDrive's own
+/// logos as half-clear plastic, the phone's slab as glass. This view only
+/// decides how it is turned and how much room it takes up. Face-on it is the
+/// logo exactly, so the selector still reads at a glance; the scroll turns it
+/// far enough to show that it has a back, and no further.
 struct StorageSourceLogo: View {
     let source: StorageSource
     /// Content offset of the library's list or grid, in a box so that reading
-    /// it doesn't re-render the library — see `ScrollOffsetBox`. Left at its
-    /// default the mark simply sits face-on, which is what any non-scrolling
-    /// caller wants.
+    /// it doesn't re-render the library — see `ScrollOffsetBox`. The mark rests
+    /// square on with the content at the top, so it turns from `scrolled`, not
+    /// `value` (which rests at minus the top inset, and had it start ~30°
+    /// turned). Left at its default it simply sits face-on, which is what any
+    /// non-scrolling caller wants.
     var offset = ScrollOffsetBox()
     /// Multiplies both the canvas and the footprint. A plain `scaleEffect`
     /// would blow up the rendered pixels; this re-marches at the larger size,
     /// so a big mark is actually sharp.
     var scale: CGFloat = 1
+
+    /// Sub-pixel sampling on the brand marks needs to know what a pixel is.
+    @Environment(\.displayScale) private var displayScale
 
     /// Radians of phase per point scrolled — about a screen and a half per
     /// full rock.
@@ -31,15 +37,17 @@ struct StorageSourceLogo: View {
     /// turning past the angle where the mark still names itself.
     private static let maxYaw: Double = 0.70            // ~40°
     /// A little pitch as well, at half the rate so the two never quite line up
-    /// and the motion doesn't read as a mechanism.
+    /// and the motion doesn't read as a mechanism. Both are sines through zero
+    /// at the top, so the mark starts square on.
     private static let maxPitch: Double = 0.16          // ~9°
-    /// Far less twist than the orb takes: enough to see the glass is soft,
+    /// Far less twist than the orb takes: enough to see the solid is soft,
     /// not enough to bend the mark out of shape.
     private static let maxTwist: Double = 0.55
 
     var body: some View {
-        // Read once per update — see the note in `PlasmaOrb`.
-        let scroll = offset.value
+        // Read once per update — see the note in `PlasmaOrb`. The twist only
+        // takes the velocity, so the same distance serves it too.
+        let scroll = offset.scrolled
         let phase = Double(scroll) * Self.radiansPerPoint
 
         return ScrollTorque(scrollOffset: scroll, maxTwist: Self.maxTwist) { twist in
@@ -50,9 +58,11 @@ struct StorageSourceLogo: View {
                     ShaderLibrary.glassLogo(
                         .float2(canvas, canvas),
                         .float(Self.maxYaw * sin(phase)),
-                        .float(Self.maxPitch * sin(phase * 0.5 + 1.1)),
+                        .float(Self.maxPitch * sin(phase * 0.5)),
                         .float(twist),
-                        .float(shapeId)
+                        .float(shapeId),
+                        .float(fill),
+                        .float(1 / displayScale)
                     )
                 )
         }
@@ -74,6 +84,13 @@ struct StorageSourceLogo: View {
         }
     }
 
+    /// The share of the canvas's width the mark's width takes — how the brand
+    /// marks, which the shader draws to whatever size it's told, are made to
+    /// fill exactly their footprint. (The slab sizes itself.)
+    private var fill: Float {
+        Float(footprint.width / canvas)
+    }
+
     /// Side of the square the shader draws into.
     private var canvas: CGFloat {
         let side: CGFloat = switch source {
@@ -85,15 +102,22 @@ struct StorageSourceLogo: View {
     }
 
     /// What the mark measures inside that canvas, which is what the layout is
-    /// told about. Matched to the sizes the flat artwork used, per mark — the
-    /// wide OneDrive cloud reads bigger than its box at equal height.
+    /// told about. The widths match the flat artwork's, per mark — the wide
+    /// OneDrive cloud reads bigger than its box at equal height; the heights
+    /// are the logos' own proportions (`kLogo*Height` in `GlassLogoData.h`:
+    /// 0.927 and 0.665 of the width).
     private var footprint: CGSize {
-        let size: CGSize = switch source {
-        case .googleDrive: CGSize(width: 19, height: 17)
-        case .oneDrive: CGSize(width: 22, height: 13)
+        let size = Self.footprint(source)
+        return CGSize(width: size.width * scale, height: size.height * scale)
+    }
+
+    /// The footprint at `scale` 1 — for a caller sizing the mark by height.
+    static func footprint(_ source: StorageSource) -> CGSize {
+        switch source {
+        case .googleDrive: CGSize(width: 19, height: 17.6)
+        case .oneDrive: CGSize(width: 22, height: 14.6)
         case .localStorage: CGSize(width: 17, height: 12)
         }
-        return CGSize(width: size.width * scale, height: size.height * scale)
     }
 
     private var name: String {

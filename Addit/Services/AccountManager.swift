@@ -180,7 +180,7 @@ enum AccountProvider: String, Codable, Identifiable, CaseIterable {
         }
     }
 
-    /// This provider's brand mark, for a menu row. The same glass marks the
+    /// This provider's brand mark, for a menu row. The same solid marks the
     /// library selector wears (`GlassLogo.metal`), rendered still — so a
     /// "Duplicate to…" row names its destination with the mark the user
     /// already picks that library by, rather than with a generic cloud.
