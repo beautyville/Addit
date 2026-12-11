@@ -16,7 +16,7 @@
     {
       "layers": [
         {
-          "image-name": "plus.svg",
+          "image-name": "plus.png",
           "name": "Plus",
           "fill-specializations": [
             {
@@ -29,7 +29,7 @@
         }
       ],
       "shadow": {
-        "kind": "neutral",
+        "kind": "none",
         "opacity": 0.5
       },
       "translucency": {

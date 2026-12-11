@@ -1,6 +1,6 @@
 ---
 name: launch-screen
-description: The launch screen's internals — the ADDIT wordmark (hand-authored geometry, raymarched as a false-colour readout), the pixel-ripple field and its colorway table, the pattern-recognition overlay that measures the water, the per-launch seed, and the Liquid Glass plaque. READ THIS before editing anything in Shaders/ for the splash, AdditWordmark.swift, PixelRippleField, FieldAnalysis*, LoadingSplashView, or tools/ripplepreview and tools/fieldprobe.
+description: The launch screen's internals — the ADDIT wordmark (hand-authored geometry, raymarched as a false-colour readout), the pixel-ripple field and its colorway table, the pattern-recognition overlay that measures the water, the per-launch seed, the Liquid Glass plaque, and the app icon made of the wordmark. READ THIS before editing anything in Shaders/ for the splash, AdditWordmark.swift, PixelRippleField, FieldAnalysis*, LoadingSplashView, tools/make_app_icon.py, or tools/ripplepreview and tools/fieldprobe.
 ---
 
 # Launch screen internals (Addit)
@@ -37,6 +37,18 @@ bands: a tilt lands twice over in the reflection, so anything moving elevation
 further than a band is wide drags the zones over each other and the mark turns
 to mush. Detail reads because the sweep is steep, not because the texture is
 strong. Turn the ramp up, not the flaws.
+
+## The app icon is made of the wordmark
+
+The home-screen icon's plus is `Wordmark.metal` with the letters swapped for a
+plus (2026-12-03), rendered on the Mac by `tools/make_app_icon.py` into the
+icon's one layer. Its contact shadow is off and its glow only lightens, because
+on the icon's white tile both read as a grey haze. The site's favicon is the
+same plus, made the same way (`HollowpointTv/tools/favicon/plus`). Both are
+baked pictures, so a change to the mark's material, its palette or `kColorway`
+reaches them only when they're run again. The script patches `wordProfile`,
+the shadow line and the glow blend by exact text, and stops if one of them has
+changed: update its patch along with the shader.
 
 ## The colour is a table
 
